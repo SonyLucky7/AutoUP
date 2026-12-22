@@ -141,11 +141,14 @@ export async function claimNextJobs(
   workerId: string,
   limit = 10
 ): Promise<ClaimedJob[]> {
-  if (limit <= 0) {
+  if (!Number.isFinite(limit) || limit <= 0) {
     return [];
   }
 
   const safeLimit = Math.floor(limit);
+  if (safeLimit <= 0) {
+    return [];
+  }
   const result = await db.execute(sql`
     UPDATE publish_jobs
     SET status = 'RUNNING',
@@ -172,14 +175,24 @@ export async function recoverStaleLocks(
   db: AutoUpDb,
   olderThanMinutes = 15
 ): Promise<number> {
+  if (!Number.isFinite(olderThanMinutes) || olderThanMinutes <= 0) {
+    throw new RangeError("olderThanMinutes must be a positive finite number");
+  }
+
   const result = await db.execute(sql`
     UPDATE publish_jobs
-    SET status = 'RETRY',
+    SET status = CASE WHEN attempts >= max_attempts THEN 'FAILED' ELSE 'RETRY' END,
         locked_by = NULL,
         locked_at = NULL,
         next_run_at = NOW(),
-        last_error_code = 'STALE_LOCK_RECOVERED',
-        last_error_message = 'Recovered stale RUNNING lock after worker timeout'
+        last_error_code = CASE
+          WHEN attempts >= max_attempts THEN 'MAX_ATTEMPTS_EXCEEDED'
+          ELSE 'STALE_LOCK_RECOVERED'
+        END,
+        last_error_message = CASE
+          WHEN attempts >= max_attempts THEN 'Exceeded max_attempts after stale RUNNING lock'
+          ELSE 'Recovered stale RUNNING lock after worker timeout'
+        END
     WHERE status = 'RUNNING'
       AND locked_at IS NOT NULL
       AND locked_at < NOW() - (${olderThanMinutes}::double precision * INTERVAL '1 minute')

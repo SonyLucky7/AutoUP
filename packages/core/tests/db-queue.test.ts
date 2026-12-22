@@ -364,4 +364,94 @@ describe("Postgres Job Queue & Slot Lock", () => {
       await close();
     }
   });
+
+  it("marks stale RUNNING jobs FAILED when attempts >= maxAttempts and RETRY otherwise", async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const [u] = await db.insert(users).values({ email: "max@autoup.dev", name: "Max" }).returning();
+      const [ws] = await db.insert(workspaces).values({ ownerId: u.id, name: "MaxWS", slug: "max-ws" }).returning();
+      const [conn] = await db.insert(platformConnections).values({
+        workspaceId: ws.id,
+        platform: "instagram",
+        authMode: "byok_token",
+        status: "CONNECTED",
+        accountLabel: "@max",
+        externalAccountId: "ig_max",
+        credentialsEncrypted: "v1:max",
+      }).returning();
+      const [asset] = await db.insert(mediaAssets).values({
+        workspaceId: ws.id,
+        sourceType: "r2",
+        sourceKey: "max.mp4",
+        filename: "max.mp4",
+        sortOrder: 1,
+      }).returning();
+
+      const staleAt = new Date(Date.now() - 20 * 60_000);
+      const [exhausted, retryable] = await db.insert(publishJobs).values([
+        {
+          workspaceId: ws.id,
+          assetId: asset.id,
+          connectionId: conn.id,
+          platform: "instagram",
+          slotKey: "2026-12-25 12:30",
+          scheduledAt: staleAt,
+          nextRunAt: staleAt,
+          status: "RUNNING",
+          attempts: 3,
+          maxAttempts: 3,
+          lockedBy: "crashed-a",
+          lockedAt: staleAt,
+        },
+        {
+          workspaceId: ws.id,
+          assetId: asset.id,
+          connectionId: conn.id,
+          platform: "instagram",
+          slotKey: "2026-12-25 20:30",
+          scheduledAt: staleAt,
+          nextRunAt: staleAt,
+          status: "RUNNING",
+          attempts: 2,
+          maxAttempts: 3,
+          lockedBy: "crashed-b",
+          lockedAt: staleAt,
+        },
+      ]).returning();
+
+      const recovered = await recoverStaleLocks(db, 15);
+      expect(recovered).toBe(2);
+
+      const [exhaustedAfter] = await db.select().from(publishJobs).where(eq(publishJobs.id, exhausted.id));
+      expect(exhaustedAfter.status).toBe("FAILED");
+      expect(exhaustedAfter.lastErrorCode).toBe("MAX_ATTEMPTS_EXCEEDED");
+      expect(exhaustedAfter.lockedBy).toBeNull();
+      expect(exhaustedAfter.lockedAt).toBeNull();
+
+      const [retryableAfter] = await db.select().from(publishJobs).where(eq(publishJobs.id, retryable.id));
+      expect(retryableAfter.status).toBe("RETRY");
+      expect(retryableAfter.lastErrorCode).toBe("STALE_LOCK_RECOVERED");
+      expect(retryableAfter.lockedBy).toBeNull();
+      expect(retryableAfter.lockedAt).toBeNull();
+    } finally {
+      await close();
+    }
+  });
+
+  it("validates limit and olderThanMinutes bounds cleanly", async () => {
+    const { db, close } = await createTestDb();
+    try {
+      expect(await claimNextJobs(db, "worker-x", 0)).toEqual([]);
+      expect(await claimNextJobs(db, "worker-x", -3)).toEqual([]);
+      expect(await claimNextJobs(db, "worker-x", Number.NaN)).toEqual([]);
+      expect(await claimNextJobs(db, "worker-x", Number.POSITIVE_INFINITY)).toEqual([]);
+
+      await expect(recoverStaleLocks(db, 0)).rejects.toThrow(RangeError);
+      await expect(recoverStaleLocks(db, -5)).rejects.toThrow(RangeError);
+      await expect(recoverStaleLocks(db, Number.NaN)).rejects.toThrow(RangeError);
+      await expect(recoverStaleLocks(db, Number.POSITIVE_INFINITY)).rejects.toThrow(RangeError);
+    } finally {
+      await close();
+    }
+  });
 });
