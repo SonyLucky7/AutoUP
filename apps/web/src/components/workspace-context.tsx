@@ -4,6 +4,51 @@ import { useCallback, useEffect, useState } from "react";
 import { parseApiError, type UserDto, type WorkspaceDto } from "@/lib/ui-helpers";
 
 const STORAGE_KEY = "autoup_active_workspace_id";
+const SESSION_CACHE_KEY = "autoup_session_cache_v1";
+
+interface CachedSession {
+  user: UserDto;
+  workspaces: WorkspaceDto[];
+  sponsorUrl: string;
+}
+
+function readCachedSession(): CachedSession | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_CACHE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const candidate = parsed as Partial<CachedSession>;
+    if (
+      !candidate.user ||
+      typeof candidate.user.id !== "string" ||
+      !Array.isArray(candidate.workspaces)
+    ) {
+      return null;
+    }
+    return {
+      user: candidate.user,
+      workspaces: candidate.workspaces,
+      sponsorUrl: typeof candidate.sponsorUrl === "string" ? candidate.sponsorUrl : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedSession(cache: CachedSession | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!cache) {
+      window.sessionStorage.removeItem(SESSION_CACHE_KEY);
+    } else {
+      window.sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(cache));
+    }
+  } catch {
+    // Ignore private-mode or storage quota errors.
+  }
+}
 
 function readInitialWorkspaceId(): string | null {
   if (typeof window === "undefined") return null;
@@ -53,12 +98,27 @@ export function useWorkspaceSession(): WorkspaceSessionState {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
   const [sponsorUrl, setSponsorUrl] = useState<string>("");
 
+  // Hydrate immediately from tab sessionStorage so page data fetches can run in parallel with /api/auth/me.
+  useEffect(() => {
+    const cached = readCachedSession();
+    if (!cached) return;
+    setUser(cached.user);
+    setWorkspaces(cached.workspaces);
+    setSponsorUrl(cached.sponsorUrl);
+    const preferred = readInitialWorkspaceId();
+    const matched = cached.workspaces.find((w) => w.id === preferred) ?? cached.workspaces[0] ?? null;
+    if (matched) {
+      setActiveWorkspaceId(matched.id);
+    }
+    setLoading(false);
+  }, []);
+
   const loadSession = useCallback(async () => {
-    setLoading(true);
     setError(null);
     try {
       const response = await fetch("/api/auth/me", { credentials: "same-origin" });
       if (response.status === 401) {
+        writeCachedSession(null);
         window.location.assign("/login");
         return;
       }
@@ -72,11 +132,11 @@ export function useWorkspaceSession(): WorkspaceSessionState {
         sponsorUrl?: string;
       };
       const list = Array.isArray(payload.workspaces) ? payload.workspaces : [];
+      const nextSponsor = typeof payload.sponsorUrl === "string" ? payload.sponsorUrl : "";
       setUser(payload.user);
       setWorkspaces(list);
-      if (typeof payload.sponsorUrl === "string") {
-        setSponsorUrl(payload.sponsorUrl);
-      }
+      setSponsorUrl(nextSponsor);
+      writeCachedSession({ user: payload.user, workspaces: list, sponsorUrl: nextSponsor });
 
       const preferred = readInitialWorkspaceId();
       const matched = list.find((w) => w.id === preferred) ?? list[0] ?? null;
@@ -118,7 +178,12 @@ export function useWorkspaceSession(): WorkspaceSessionState {
         throw new Error(parseApiError(data, "Failed to create workspace"));
       }
       const created = (data as { workspace: WorkspaceDto }).workspace;
-      setWorkspaces((prev) => [...prev, created]);
+      setWorkspaces((prev) => {
+        const next = [...prev, created];
+        const cached = readCachedSession();
+        if (cached) writeCachedSession({ ...cached, workspaces: next });
+        return next;
+      });
       setActiveWorkspaceId(created.id);
       persistWorkspaceId(created.id);
       return true;
@@ -127,10 +192,16 @@ export function useWorkspaceSession(): WorkspaceSessionState {
   );
 
   const updateWorkspaceInList = useCallback((updated: WorkspaceDto) => {
-    setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+    setWorkspaces((prev) => {
+      const next = prev.map((w) => (w.id === updated.id ? updated : w));
+      const cached = readCachedSession();
+      if (cached) writeCachedSession({ ...cached, workspaces: next });
+      return next;
+    });
   }, []);
 
   const logout = useCallback(async () => {
+    writeCachedSession(null);
     await fetch("/api/auth/logout", {
       method: "POST",
       credentials: "same-origin",

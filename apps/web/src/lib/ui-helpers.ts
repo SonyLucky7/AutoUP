@@ -51,6 +51,25 @@ export interface WorkspaceDto {
   createdAt: string;
 }
 
+export interface OAuthProvidersStatus {
+  google: boolean;
+  meta: boolean;
+}
+
+export interface OAuthRedirectUris {
+  google: string;
+  meta: string;
+}
+
+export interface SetupReadiness {
+  hasDrive: boolean;
+  hasPublisher: boolean;
+  connectedPublishers: PublishPlatform[];
+  completedSteps: number;
+  totalSteps: number;
+  readyToImport: boolean;
+}
+
 export interface ConnectionDto {
   id: string;
   workspaceId: string;
@@ -390,4 +409,37 @@ export function parseImportCommitResponse(payload: unknown): ImportCommitRespons
 
 export function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === "AbortError";
+}
+
+export function isOAuthReadyForCard(
+  provider: "google" | "meta" | undefined,
+  connection?: ConnectionDto,
+  serverProviders?: OAuthProvidersStatus
+): boolean {
+  if (!provider) return false;
+  if (connection?.hasByokAppConfig) return true;
+  return Boolean(serverProviders?.[provider]);
+}
+
+export function getSetupReadiness(connections: ConnectionDto[]): SetupReadiness {
+  const connectedSet = new Set(
+    connections.filter((c) => c.status === "CONNECTED").map((c) => c.platform)
+  );
+  const hasDrive = connectedSet.has("gdrive");
+  const connectedPublishers: PublishPlatform[] = [];
+  for (const platform of ["instagram", "youtube", "facebook"] as const) {
+    if (connectedSet.has(platform)) {
+      connectedPublishers.push(platform);
+    }
+  }
+  const hasPublisher = connectedPublishers.length > 0;
+  const completedSteps = (hasDrive ? 1 : 0) + (hasPublisher ? 1 : 0);
+  return {
+    hasDrive,
+    hasPublisher,
+    connectedPublishers,
+    completedSteps,
+    totalSteps: 2,
+    readyToImport: hasDrive && hasPublisher,
+  };
 }

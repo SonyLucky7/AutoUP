@@ -1,56 +1,82 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Lock } from "lucide-react";
+import { AlertCircle, ArrowRight, CheckCircle2, Circle, Lock } from "lucide-react";
+import type { PlatformType } from "@autoup/core/db";
 import { ConnectionCard, type ConnectionCardConfig } from "@/components/connection-card";
 import { NavShell } from "@/components/nav-shell";
 import { useWorkspaceSession } from "@/components/workspace-context";
-import { isAbortError, parseApiError, type ConnectionDto } from "@/lib/ui-helpers";
+import {
+  getSetupReadiness,
+  isAbortError,
+  parseApiError,
+  withWorkspaceParam,
+  type ConnectionDto,
+  type OAuthProvidersStatus,
+  type OAuthRedirectUris,
+} from "@/lib/ui-helpers";
 
 const CONNECTION_CARDS: readonly ConnectionCardConfig[] = [
   {
     platform: "gdrive",
     title: "Google Drive ($0 Video Storage)",
     description:
-      "Read .mp4 batches directly from your own Google Drive folder using a Service Account or OAuth.",
+      "Read .mp4 batches directly from your own Google Drive folder using a Service Account JSON or BYOK OAuth.",
     oauthProvider: "google",
-    oauthLabel: "Connect Google Drive",
+    oauthLabel: "Authorize Google Drive",
     supportsServiceAccount: true,
   },
   {
     platform: "youtube",
     title: "YouTube Shorts",
     description:
-      "Upload vertical videos with native scheduled publish times, playlists, and Shorts titles.",
+      "Upload vertical videos with native scheduled publish times, playlists, and Shorts titles using your own quota.",
     oauthProvider: "google",
-    oauthLabel: "Connect YouTube",
+    oauthLabel: "Authorize YouTube",
   },
   {
     platform: "instagram",
     title: "Instagram Reels",
     description:
-      "Publish Reels via Meta Graph API with strict hashtag checks and resumable rupload fallback.",
+      "Publish Reels via Meta Graph API with strict lowercase hashtag checks and resumable rupload fallback.",
     oauthProvider: "meta",
-    oauthLabel: "Connect Instagram",
+    oauthLabel: "Authorize Instagram",
   },
   {
     platform: "facebook",
     title: "Facebook Page Reels",
     description: "Cross-post short-form videos to your connected Facebook Page.",
     oauthProvider: "meta",
-    oauthLabel: "Connect Facebook",
+    oauthLabel: "Authorize Facebook",
   },
   {
     platform: "ai_llm",
     title: "Optional AI SEO Key (Gemini / OpenAI)",
     description:
-      "Optionally generate hooks and captions with your own API key. Falls back to deterministic SEO when unset.",
+      "Optionally generate hooks and captions with your own API key. Falls back to $0 deterministic SEO when unset.",
   },
 ];
+
+function fallbackRedirectUris(): OAuthRedirectUris {
+  const origin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "https://app.autoupdev.workers.dev";
+  return {
+    google: `${origin}/api/oauth/google/callback`,
+    meta: `${origin}/api/oauth/meta/callback`,
+  };
+}
 
 export default function ConnectionsPage() {
   const session = useWorkspaceSession();
   const [connections, setConnections] = useState<ConnectionDto[]>([]);
+  const [oauthProviders, setOauthProviders] = useState<OAuthProvidersStatus>({
+    google: false,
+    meta: false,
+  });
+  const [redirectUris, setRedirectUris] = useState<OAuthRedirectUris>(fallbackRedirectUris);
+  const [setupPlatform, setSetupPlatform] = useState<PlatformType | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [oauthBanner, setOauthBanner] = useState<{ kind: "ok" | "error"; text: string } | null>(
@@ -66,6 +92,10 @@ export default function ConnectionsPage() {
     const params = new URLSearchParams(window.location.search);
     const connected = params.get("connected");
     const oauthError = params.get("error");
+    const setup = params.get("setup") as PlatformType | null;
+    if (setup && CONNECTION_CARDS.some((c) => c.platform === setup)) {
+      setSetupPlatform(setup);
+    }
     if (connected) {
       setOauthBanner({
         kind: "ok",
@@ -74,7 +104,7 @@ export default function ConnectionsPage() {
     } else if (oauthError) {
       setOauthBanner({
         kind: "error",
-        text: `OAuth error: ${oauthError}`,
+        text: oauthError,
       });
     }
   }, []);
@@ -94,7 +124,18 @@ export default function ConnectionsPage() {
       if (!response.ok || !data || typeof data !== "object" || !("connections" in data)) {
         throw new Error(parseApiError(data, "Failed to load connections"));
       }
-      setConnections((data as { connections: ConnectionDto[] }).connections ?? []);
+      const payload = data as {
+        connections: ConnectionDto[];
+        oauthProviders?: OAuthProvidersStatus;
+        redirectUris?: OAuthRedirectUris;
+      };
+      setConnections(payload.connections ?? []);
+      if (payload.oauthProviders) {
+        setOauthProviders(payload.oauthProviders);
+      }
+      if (payload.redirectUris) {
+        setRedirectUris(payload.redirectUris);
+      }
     } catch (err) {
       if (isAbortError(err) || signal.aborted || activeWorkspaceIdRef.current !== workspaceId) {
         return;
@@ -133,6 +174,7 @@ export default function ConnectionsPage() {
     () => new Map(connections.map((c) => [c.platform, c])),
     [connections]
   );
+  const readiness = useMemo(() => getSetupReadiness(connections), [connections]);
 
   async function handleSave(payload: Record<string, unknown>) {
     const requestWorkspaceId =
@@ -190,8 +232,8 @@ export default function ConnectionsPage() {
           <div>
             <h1 className="text-xl font-semibold tracking-tight text-zinc-100">Connections</h1>
             <p className="mt-1 text-xs text-zinc-400">
-              Hybrid 1-Click OAuth and BYOK credential wizard. Secrets are encrypted with
-              AES-256-GCM at rest and never returned to the browser.
+              BYOK-first ($0 forever): connect your own Google Drive and social API keys once so
+              you keep 100% private quota. Every secret is encrypted with AES-256-GCM at rest.
             </p>
           </div>
           <span className="inline-flex items-center gap-1.5 rounded border border-zinc-800 bg-zinc-900 px-2.5 py-1 font-mono text-[10px] text-zinc-300">
@@ -200,13 +242,69 @@ export default function ConnectionsPage() {
           </span>
         </div>
 
+        <div className="flex flex-col justify-between gap-4 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 sm:flex-row sm:items-center">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-wider text-zinc-400">
+              <span>Setup Checklist</span>
+              <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-200">
+                {readiness.completedSteps}/{readiness.totalSteps}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-4 text-xs">
+              <button
+                type="button"
+                onClick={() => setSetupPlatform("gdrive")}
+                className="inline-flex items-center gap-1.5 text-left transition-colors hover:text-zinc-100"
+              >
+                {readiness.hasDrive ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                ) : (
+                  <Circle className="h-4 w-4 text-zinc-600" aria-hidden="true" />
+                )}
+                <span className={readiness.hasDrive ? "text-zinc-200" : "text-zinc-400"}>
+                  1. Connect Google Drive ($0 storage)
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSetupPlatform("youtube")}
+                className="inline-flex items-center gap-1.5 text-left transition-colors hover:text-zinc-100"
+              >
+                {readiness.hasPublisher ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                ) : (
+                  <Circle className="h-4 w-4 text-zinc-600" aria-hidden="true" />
+                )}
+                <span className={readiness.hasPublisher ? "text-zinc-200" : "text-zinc-400"}>
+                  2. Connect YouTube, Instagram, or Facebook
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {readiness.readyToImport ? (
+            <a
+              href={withWorkspaceParam("/import", session.activeWorkspaceId)}
+              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md bg-emerald-400 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-300"
+            >
+              <span>Ready → Import Drive Folder</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          ) : (
+            <span className="font-mono text-[11px] text-zinc-500">
+              Click any card below to follow the 3-step guide
+            </span>
+          )}
+        </div>
+
         {oauthBanner ? (
           <div
             role="status"
             className={`flex items-center gap-2 rounded-md border px-4 py-3 text-xs ${
               oauthBanner.kind === "ok"
                 ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
-                : "border-rose-500/40 bg-rose-500/10 text-rose-200"
+                : "border-amber-500/40 bg-amber-500/10 text-amber-100"
             }`}
           >
             {oauthBanner.kind === "ok" ? (
@@ -237,6 +335,16 @@ export default function ConnectionsPage() {
                 workspaceId={session.activeWorkspaceId}
                 timezone={session.activeWorkspace?.timezone}
                 connection={byPlatform.get(card.platform)}
+                serverOAuthReady={
+                  card.oauthProvider ? oauthProviders[card.oauthProvider] : false
+                }
+                redirectUri={
+                  card.oauthProvider ? redirectUris[card.oauthProvider] : undefined
+                }
+                defaultOpen={
+                  setupPlatform === card.platform ||
+                  (!loading && setupPlatform === null && card.platform === "gdrive" && !readiness.hasDrive)
+                }
                 onSave={handleSave}
                 onDisconnect={handleDisconnect}
               />

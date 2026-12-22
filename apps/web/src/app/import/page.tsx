@@ -442,7 +442,7 @@ export default function ImportPage() {
               Connect Google Drive first (Service Account JSON or OAuth) before scanning folders.
             </span>
             <a
-              href={withWorkspaceParam("/connections", session.activeWorkspaceId)}
+              href={withWorkspaceParam("/connections?setup=gdrive", session.activeWorkspaceId)}
               className="inline-flex shrink-0 items-center justify-center rounded-md border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 font-medium text-amber-100 hover:bg-amber-500/25"
             >
               Connect Google Drive

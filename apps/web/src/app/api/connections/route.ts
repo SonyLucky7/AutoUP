@@ -5,6 +5,7 @@ import {
   type ConnectionStatus,
 } from "@autoup/core/db";
 import { requireOwnedWorkspace, withAuthContext } from "@/lib/auth";
+import { buildOAuthRedirectUri } from "@/lib/oauth";
 import {
   asNonEmptyString,
   isPlatformType,
@@ -104,9 +105,24 @@ export async function GET(request: Request): Promise<Response> {
       .where(eq(platformConnections.workspaceId, workspaceId))
       .orderBy(desc(platformConnections.updatedAt));
 
-    return Response.json({
-      connections: rows.map(maskConnection),
-    });
+    return Response.json(
+      {
+        connections: rows.map(maskConnection),
+        oauthProviders: {
+          google: Boolean(ctx.oauthEnv.googleClientId && ctx.oauthEnv.googleClientSecret),
+          meta: Boolean(ctx.oauthEnv.metaAppId && ctx.oauthEnv.metaAppSecret),
+        },
+        redirectUris: {
+          google: buildOAuthRedirectUri(ctx.appUrl, "google"),
+          meta: buildOAuthRedirectUri(ctx.appUrl, "meta"),
+        },
+      },
+      {
+        headers: {
+          "cache-control": "no-store",
+        },
+      }
+    );
   });
 }
 

@@ -49,6 +49,18 @@ export async function GET(
     const existing = await findConnectionForPlatform(ctx, workspaceId, platform);
     const { clientId, clientSecret } = resolveOAuthAppCredentials(provider, ctx, existing);
     if (!clientId || !clientSecret) {
+      const acceptsHtml = request.headers.get("accept")?.includes("text/html") ?? false;
+      if (acceptsHtml) {
+        const dest = new URL("/connections", ctx.appUrl);
+        dest.searchParams.set("workspaceId", workspaceId);
+        dest.searchParams.set("setup", platform);
+        dest.searchParams.set(
+          "error",
+          `Save your ${provider === "google" ? "Google Client ID & Secret" : "Meta App ID & Secret"} in the BYOK setup card below first, then click Authorize.`
+        );
+        return Response.redirect(dest.toString(), 302);
+      }
+
       return Response.json(
         {
           error: `Missing complete ${provider === "google" ? "Google Client ID and Client Secret" : "Meta App ID and App Secret"}; configure both workspace BYOK OAuth keys or server environment variables`,

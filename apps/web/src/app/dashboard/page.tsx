@@ -3,8 +3,11 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Circle,
   ExternalLink,
   Play,
   RefreshCw,
@@ -19,6 +22,7 @@ import {
   getJobRowActions,
   getPlatformLabel,
   getSafeExternalUrl,
+  getSetupReadiness,
   isAbortError,
   parseApiError,
   withWorkspaceParam,
@@ -152,6 +156,7 @@ export default function DashboardPage() {
     () => new Map(connections.map((c) => [c.id, c])),
     [connections]
   );
+  const readiness = useMemo(() => getSetupReadiness(connections), [connections]);
 
   const counts = useMemo(() => {
     let queued = 0;
@@ -273,9 +278,22 @@ export default function DashboardPage() {
                 {session.activeWorkspace?.name ?? "Queue Dashboard"}
               </h1>
               {session.activeWorkspace ? (
-                <span className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-zinc-400">
-                  {session.activeWorkspace.timezone}
-                </span>
+                <>
+                  <span className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-zinc-400">
+                    {session.activeWorkspace.timezone}
+                  </span>
+                  <a
+                    href={withWorkspaceParam("/settings", session.activeWorkspaceId)}
+                    title="Toggle Dry-Run or Live Publishing in Settings"
+                    className={`rounded border px-2 py-0.5 font-mono text-[10px] font-medium transition-colors ${
+                      session.activeWorkspace.dryRun
+                        ? "border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
+                        : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                    }`}
+                  >
+                    {session.activeWorkspace.dryRun ? "DRY RUN" : "LIVE"}
+                  </a>
+                </>
               ) : null}
             </div>
             <p className="mt-1 text-xs text-zinc-400">
@@ -349,6 +367,82 @@ export default function DashboardPage() {
             }`}
           >
             {notice.text}
+          </div>
+        ) : null}
+
+        {!loadingData && session.activeWorkspaceId && (!readiness.readyToImport || jobs.length === 0) ? (
+          <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-mono text-[10px] uppercase tracking-wider text-zinc-500">
+                  Quickstart · BYOK $0 Setup
+                </p>
+                <h2 className="mt-0.5 text-sm font-semibold text-zinc-100">
+                  Start auto-posting in 3 steps
+                </h2>
+              </div>
+              <a
+                href={withWorkspaceParam(
+                  !readiness.hasDrive
+                    ? "/connections?setup=gdrive"
+                    : !readiness.hasPublisher
+                      ? "/connections?setup=youtube"
+                      : "/import",
+                  session.activeWorkspaceId
+                )}
+                className="inline-flex items-center gap-1.5 rounded-md bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 transition-colors hover:bg-zinc-200"
+              >
+                <span>
+                  {!readiness.hasDrive
+                    ? "Step 1: Connect Drive"
+                    : !readiness.hasPublisher
+                      ? "Step 2: Connect Social"
+                      : "Step 3: Import Videos"}
+                </span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
+            </div>
+            <div className="mt-3 grid gap-2 sm:grid-cols-3">
+              <a
+                href={withWorkspaceParam("/connections?setup=gdrive", session.activeWorkspaceId)}
+                className="flex items-center gap-2 rounded-md border border-zinc-800/90 bg-zinc-950/60 px-3 py-2 text-xs transition-colors hover:border-zinc-700"
+              >
+                {readiness.hasDrive ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                ) : (
+                  <Circle className="h-4 w-4 shrink-0 text-zinc-600" aria-hidden="true" />
+                )}
+                <span className={readiness.hasDrive ? "text-zinc-200" : "text-zinc-400"}>
+                  1. Connect Google Drive
+                </span>
+              </a>
+              <a
+                href={withWorkspaceParam("/connections?setup=youtube", session.activeWorkspaceId)}
+                className="flex items-center gap-2 rounded-md border border-zinc-800/90 bg-zinc-950/60 px-3 py-2 text-xs transition-colors hover:border-zinc-700"
+              >
+                {readiness.hasPublisher ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                ) : (
+                  <Circle className="h-4 w-4 shrink-0 text-zinc-600" aria-hidden="true" />
+                )}
+                <span className={readiness.hasPublisher ? "text-zinc-200" : "text-zinc-400"}>
+                  2. Connect YT / IG / FB
+                </span>
+              </a>
+              <a
+                href={withWorkspaceParam("/import", session.activeWorkspaceId)}
+                className="flex items-center gap-2 rounded-md border border-zinc-800/90 bg-zinc-950/60 px-3 py-2 text-xs transition-colors hover:border-zinc-700"
+              >
+                {jobs.length > 0 ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                ) : (
+                  <Circle className="h-4 w-4 shrink-0 text-zinc-600" aria-hidden="true" />
+                )}
+                <span className={jobs.length > 0 ? "text-zinc-200" : "text-zinc-400"}>
+                  3. Import &amp; Queue Batch
+                </span>
+              </a>
+            </div>
           </div>
         ) : null}
 

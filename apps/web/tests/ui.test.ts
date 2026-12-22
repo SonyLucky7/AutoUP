@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
+import { ConnectionCard } from "@/components/connection-card";
 import { LandingView } from "@/components/landing-view";
 import { NavShell } from "@/components/nav-shell";
 import { SponsorLink } from "@/components/sponsor-link";
@@ -10,9 +11,12 @@ import {
   getJobRowActions,
   getSafeExternalUrl,
   getSafeSponsorUrl,
+  getSetupReadiness,
   isAbortError,
+  isOAuthReadyForCard,
   parseApiError,
   parseImportCommitResponse,
+  type ConnectionDto,
 } from "@/lib/ui-helpers";
 
 const ORIGINAL_SPONSOR_URL = process.env.NEXT_PUBLIC_SPONSOR_URL;
@@ -360,5 +364,127 @@ describe("parseImportCommitResponse / isAbortError / formatBytes / parseApiError
     expect(parseApiError({ error: "Bad request" }, "fallback")).toBe("Bad request");
     expect(parseApiError({ error: "   " }, "fallback")).toBe("fallback");
     expect(parseApiError(null, "fallback")).toBe("fallback");
+  });
+});
+
+describe("BYOK setup readiness and ConnectionCard wizard", () => {
+  const baseConn = (overrides: Partial<ConnectionDto>): ConnectionDto => ({
+    id: "conn-1",
+    workspaceId: "ws-1",
+    platform: "gdrive",
+    authMode: "service_account",
+    status: "CONNECTED",
+    accountLabel: "Drive SA",
+    externalAccountId: "sa@test.iam.gserviceaccount.com",
+    tokenExpiresAt: null,
+    lastError: null,
+    hasByokAppConfig: false,
+    updatedAt: "2026-12-22T00:00:00.000Z",
+    ...overrides,
+  });
+
+  it("computes 2-step setup readiness accurately and ignores non-connected rows", () => {
+    expect(getSetupReadiness([])).toEqual({
+      hasDrive: false,
+      hasPublisher: false,
+      connectedPublishers: [],
+      completedSteps: 0,
+      totalSteps: 2,
+      readyToImport: false,
+    });
+
+    expect(
+      getSetupReadiness([
+        baseConn({ platform: "gdrive", status: "CONNECTED" }),
+        baseConn({ id: "conn-2", platform: "youtube", status: "NEEDS_ACTION" }),
+      ])
+    ).toEqual({
+      hasDrive: true,
+      hasPublisher: false,
+      connectedPublishers: [],
+      completedSteps: 1,
+      totalSteps: 2,
+      readyToImport: false,
+    });
+
+    expect(
+      getSetupReadiness([
+        baseConn({ platform: "gdrive", status: "CONNECTED" }),
+        baseConn({ id: "conn-2", platform: "youtube", status: "CONNECTED" }),
+        baseConn({ id: "conn-3", platform: "instagram", status: "CONNECTED" }),
+      ])
+    ).toEqual({
+      hasDrive: true,
+      hasPublisher: true,
+      connectedPublishers: ["instagram", "youtube"],
+      completedSteps: 2,
+      totalSteps: 2,
+      readyToImport: true,
+    });
+  });
+
+  it("gates OAuth readiness cleanly between BYOK keys and server OAuth env", () => {
+    expect(isOAuthReadyForCard("google", undefined, { google: false, meta: false })).toBe(false);
+    expect(isOAuthReadyForCard("google", undefined, { google: true, meta: false })).toBe(true);
+    expect(
+      isOAuthReadyForCard("google", baseConn({ platform: "youtube", hasByokAppConfig: true }), {
+        google: false,
+        meta: false,
+      })
+    ).toBe(true);
+    expect(isOAuthReadyForCard(undefined, undefined, { google: true, meta: true })).toBe(false);
+  });
+
+  it("renders BYOK-first guided setup with copyable Redirect URI instead of a broken OAuth link", () => {
+    const html = renderToStaticMarkup(
+      createElement(ConnectionCard, {
+        config: {
+          platform: "youtube",
+          title: "YouTube Shorts",
+          description: "Upload Shorts",
+          oauthProvider: "google",
+          oauthLabel: "Authorize YouTube",
+        },
+        workspaceId: "ws-123",
+        serverOAuthReady: false,
+        redirectUri: "https://app.autoupdev.workers.dev/api/oauth/google/callback",
+        defaultOpen: true,
+        onSave: async () => {},
+        onDisconnect: async () => {},
+      })
+    );
+
+    expect(html).toContain("Set up &amp; Connect");
+    expect(html).not.toContain("/api/oauth/google/start");
+    expect(html).toContain("https://app.autoupdev.workers.dev/api/oauth/google/callback");
+    expect(html).toContain("Step 1: Save OAuth Keys");
+    expect(html).toContain("Test users");
+
+    const readyHtml = renderToStaticMarkup(
+      createElement(ConnectionCard, {
+        config: {
+          platform: "youtube",
+          title: "YouTube Shorts",
+          description: "Upload Shorts",
+          oauthProvider: "google",
+          oauthLabel: "Authorize YouTube",
+        },
+        workspaceId: "ws-123",
+        connection: baseConn({
+          platform: "youtube",
+          status: "DISCONNECTED",
+          hasByokAppConfig: true,
+        }),
+        serverOAuthReady: false,
+        redirectUri: "https://app.autoupdev.workers.dev/api/oauth/google/callback",
+        defaultOpen: true,
+        onSave: async () => {},
+        onDisconnect: async () => {},
+      })
+    );
+
+    expect(readyHtml).toContain("BYOK OAuth Ready");
+    expect(readyHtml).toContain("/api/oauth/google/start?workspaceId=ws-123&amp;platform=youtube");
+    expect(readyHtml).toContain("Step 2: Authorize YouTube");
   });
 });

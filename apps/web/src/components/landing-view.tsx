@@ -16,7 +16,7 @@ const WORKFLOW_STEPS = [
     index: "01",
     title: "Connect Drive & APIs",
     description:
-      "Link your own Google Drive folder via Service Account or OAuth, then connect YouTube, Instagram, and Facebook using 1-click OAuth or BYOK keys.",
+      "Bring your own free Google Drive Service Account, YouTube OAuth, or Meta Graph token using the built-in 3-step BYOK wizard — 100% private quota.",
     icon: HardDrive,
   },
   {
@@ -86,7 +86,7 @@ export function LandingView({ sponsorUrl }: { sponsorUrl?: string | null }) {
         <section className="mx-auto max-w-5xl px-6 pb-16 pt-20">
           <div className="inline-flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-900/70 px-3 py-1 font-mono text-[11px] text-zinc-300">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-            <span>MIT License · $0 Google Drive Storage · Self-Hostable</span>
+            <span>MIT License · $0 Google Drive Storage · BYOK-First</span>
           </div>
 
           <h1 className="mt-6 max-w-3xl text-3xl font-semibold tracking-tight text-zinc-50 sm:text-5xl sm:leading-[1.1]">

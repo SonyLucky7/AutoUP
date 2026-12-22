@@ -1733,4 +1733,65 @@ describe("autoup.dev web API routes", () => {
       .where(eq(platformConnections.id, ytConn.id));
     expect(ytAfter.byokAppConfigEncrypted).toBe(corruptValue);
   });
+
+  it("exposes OAuth provider readiness & redirect URIs on GET /api/connections and redirects browser OAuth start when BYOK keys are missing", async () => {
+    setAppContextForTests({
+      db,
+      vault,
+      sessionSecret: TEST_SESSION_SECRET,
+      appUrl: "https://app.autoupdev.workers.dev",
+      sponsorUrl: TEST_SPONSOR_URL,
+      oauthEnv: {},
+      fetchImpl: fetchMock,
+    });
+
+    const alice = await registerUser("byok-ux@autoup.dev");
+    const workspaceId = alice.json.workspace.id;
+
+    const connsRes = await connectionsGet(
+      makeRequest(`/api/connections?workspaceId=${workspaceId}`, {
+        cookie: alice.cookieHeader,
+      })
+    );
+    expect(connsRes.status).toBe(200);
+    expect(connsRes.headers.get("cache-control")).toBe("no-store");
+    const connsJson = (await connsRes.json()) as {
+      connections: unknown[];
+      oauthProviders: { google: boolean; meta: boolean };
+      redirectUris: { google: string; meta: string };
+    };
+    expect(connsJson.oauthProviders).toEqual({ google: false, meta: false });
+    expect(connsJson.redirectUris).toEqual({
+      google: "https://app.autoupdev.workers.dev/api/oauth/google/callback",
+      meta: "https://app.autoupdev.workers.dev/api/oauth/meta/callback",
+    });
+
+    // Browser navigation (Accept: text/html) redirects cleanly to /connections?setup=youtube instead of raw JSON.
+    const htmlReq = new Request(
+      `${TEST_APP_URL}/api/oauth/google/start?workspaceId=${workspaceId}&platform=youtube`,
+      {
+        headers: {
+          cookie: alice.cookieHeader!,
+          accept: "text/html,application/xhtml+xml",
+        },
+      }
+    );
+    const htmlRes = await oauthStartGet(htmlReq, { params: Promise.resolve({ provider: "google" }) });
+    expect(htmlRes.status).toBe(302);
+    const loc = new URL(htmlRes.headers.get("location")!);
+    expect(loc.origin).toBe("https://app.autoupdev.workers.dev");
+    expect(loc.pathname).toBe("/connections");
+    expect(loc.searchParams.get("workspaceId")).toBe(workspaceId);
+    expect(loc.searchParams.get("setup")).toBe("youtube");
+    expect(loc.searchParams.get("error")).toContain("BYOK");
+
+    // Non-HTML API caller still receives 400 JSON.
+    const apiRes = await oauthStartGet(
+      makeRequest(`/api/oauth/google/start?workspaceId=${workspaceId}&platform=youtube`, {
+        cookie: alice.cookieHeader,
+      }),
+      { params: Promise.resolve({ provider: "google" }) }
+    );
+    expect(apiRes.status).toBe(400);
+  });
 });
