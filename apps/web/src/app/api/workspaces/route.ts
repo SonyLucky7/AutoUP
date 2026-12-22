@@ -1,11 +1,6 @@
 import { asc, eq } from "drizzle-orm";
 import { scheduleRules, workspaces } from "@autoup/core/db";
-import {
-  requireAuthUser,
-  slugifyWorkspaceName,
-  unauthorizedResponse,
-} from "@/lib/auth";
-import { withAppContext } from "@/lib/context";
+import { slugifyWorkspaceName, withAuthContext } from "@/lib/auth";
 import {
   asNonEmptyString,
   DEFAULT_SCHEDULE_RULES,
@@ -39,11 +34,7 @@ function parseWebhookUrl(
 }
 
 export async function GET(request: Request): Promise<Response> {
-  return withAppContext(async (ctx) => {
-    const user = await requireAuthUser(request, ctx);
-    if (!user) {
-      return unauthorizedResponse();
-    }
+  return withAuthContext(request, async (ctx, user) => {
 
     const rows = await ctx.db
       .select()
@@ -58,11 +49,7 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  return withAppContext(async (ctx) => {
-    const user = await requireAuthUser(request, ctx);
-    if (!user) {
-      return unauthorizedResponse();
-    }
+  return withAuthContext(request, async (ctx, user) => {
 
     const body = await readJsonBody(request);
     if (!body) {

@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { signSessionToken, verifySessionToken } from "@autoup/core/crypto";
 import { users, workspaces, type AutoUpDb, type WorkspaceRow } from "@autoup/core/db";
-import type { AppContext } from "./context";
+import { getSessionSecret, withAppContext, type AppContext } from "./context";
 import { isUuid } from "./validation";
 
 export const SESSION_COOKIE_NAME = "autoup_session";
@@ -148,12 +148,17 @@ export function verifyOAuthState(token: string, secret: string): OAuthStatePaylo
   }
 }
 
-export function getSessionUserId(request: Request, ctx: AppContext): string | null {
+export function verifySessionUserId(request: Request, sessionSecret: string): string | null {
   const cookies = parseCookies(request.headers.get("cookie"));
   const token = cookies[SESSION_COOKIE_NAME];
   if (!token) return null;
-  const payload = verifySessionToken(token, ctx.sessionSecret);
-  return payload?.userId ?? null;
+  const payload = verifySessionToken(token, sessionSecret);
+  if (!payload?.userId || !isUuid(payload.userId)) return null;
+  return payload.userId;
+}
+
+export function getSessionUserId(request: Request, ctx: AppContext): string | null {
+  return verifySessionUserId(request, ctx.sessionSecret);
 }
 
 export async function requireAuthUser(
@@ -161,7 +166,7 @@ export async function requireAuthUser(
   ctx: AppContext
 ): Promise<AuthUser | null> {
   const userId = getSessionUserId(request, ctx);
-  if (!userId || !isUuid(userId)) {
+  if (!userId) {
     return null;
   }
 
@@ -176,6 +181,38 @@ export async function requireAuthUser(
     .limit(1);
 
   return row ?? null;
+}
+
+/**
+ * Verifies the HMAC session cookie BEFORE acquiring a Postgres connection so
+ * unauthenticated probes never open a TCP socket.
+ */
+export async function withAuthContext(
+  request: Request,
+  fn: (ctx: AppContext, user: AuthUser) => Promise<Response>
+): Promise<Response> {
+  const userId = verifySessionUserId(request, getSessionSecret());
+  if (!userId) {
+    return unauthorizedResponse();
+  }
+
+  return withAppContext(async (ctx) => {
+    const [row] = await ctx.db
+      .select({
+        id: users.id,
+        email: users.email,
+        name: users.name,
+      })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    if (!row) {
+      return unauthorizedResponse();
+    }
+
+    return fn(ctx, row);
+  });
 }
 
 export function unauthorizedResponse(): Response {

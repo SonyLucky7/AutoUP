@@ -1,6 +1,6 @@
 import { createCryptoVault, type CryptoVault } from "@autoup/core/crypto";
 import type { AutoUpDb } from "@autoup/core/db";
-import { withRequestDb } from "./db";
+import { withRequestDb, type RequestDbRunner } from "./db";
 import { getServerEnv } from "./env";
 
 export interface OAuthEnv {
@@ -23,9 +23,14 @@ export interface AppContext {
 }
 
 let testContextOverride: AppContext | null = null;
+let requestDbRunner: RequestDbRunner = withRequestDb;
 
 export function setAppContextForTests(ctx: AppContext | null): void {
   testContextOverride = ctx;
+}
+
+export function setRequestDbRunnerForTests(runner: RequestDbRunner | null): void {
+  requestDbRunner = runner ?? withRequestDb;
 }
 
 export function getPublicAppUrl(): string {
@@ -33,6 +38,17 @@ export function getPublicAppUrl(): string {
     return testContextOverride.appUrl;
   }
   return process.env.NEXT_PUBLIC_APP_URL?.trim() || "http://localhost:3000";
+}
+
+export function getSessionSecret(): string {
+  if (testContextOverride) {
+    return testContextOverride.sessionSecret;
+  }
+  const secret = process.env.AUTOUP_SESSION_SECRET?.trim();
+  if (!secret) {
+    throw new Error("AUTOUP_SESSION_SECRET environment variable is required");
+  }
+  return secret;
 }
 
 export async function withAppContext<T>(
@@ -54,7 +70,7 @@ export async function withAppContext<T>(
   };
   const fetchImpl = globalThis.fetch.bind(globalThis);
 
-  return withRequestDb(env.databaseUrl, (db) =>
+  return requestDbRunner(env.databaseUrl, (db) =>
     fn({
       db,
       vault,

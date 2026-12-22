@@ -1,11 +1,6 @@
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { platformConnections, publishJobs } from "@autoup/core/db";
-import {
-  requireAuthUser,
-  requireOwnedWorkspace,
-  unauthorizedResponse,
-} from "@/lib/auth";
-import { withAppContext } from "@/lib/context";
+import { requireOwnedWorkspace, withAuthContext } from "@/lib/auth";
 import { isUuid, readJsonBody } from "@/lib/validation";
 
 const RETRYABLE_STATUSES = ["FAILED", "RETRY", "NEEDS_ACTION"] as const;
@@ -14,12 +9,7 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ): Promise<Response> {
-  return withAppContext(async (ctx) => {
-    const user = await requireAuthUser(request, ctx);
-    if (!user) {
-      return unauthorizedResponse();
-    }
-
+  return withAuthContext(request, async (ctx, user) => {
     const { id } = await context.params;
     if (!isUuid(id)) {
       return Response.json({ error: "Job not found" }, { status: 404 });
@@ -40,7 +30,7 @@ export async function POST(
       return Response.json({ error: owned.error }, { status: owned.status });
     }
 
-    if (job.status === "PUBLISHED" || job.status === "RUNNING") {
+    if (!(RETRYABLE_STATUSES as readonly string[]).includes(job.status)) {
       return Response.json(
         { error: `Job in status ${job.status} cannot be retried` },
         { status: 409 }
@@ -48,42 +38,52 @@ export async function POST(
     }
 
     const body = await readJsonBody(request);
-    if (body?.reconnect === true) {
-      await ctx.db
-        .update(platformConnections)
+    const shouldReconnect = body?.reconnect === true;
+
+    const updated = await ctx.db.transaction(async (tx) => {
+      const [retried] = await tx
+        .update(publishJobs)
         .set({
-          status: "CONNECTED",
-          lastError: null,
-          updatedAt: new Date(),
+          status: "QUEUED",
+          attempts: 0,
+          nextRunAt: new Date(),
+          lockedBy: null,
+          lockedAt: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
         })
         .where(
           and(
-            eq(platformConnections.id, job.connectionId),
-            eq(platformConnections.workspaceId, job.workspaceId),
-            eq(platformConnections.status, "NEEDS_ACTION"),
-            ne(platformConnections.credentialsEncrypted, "")
+            eq(publishJobs.id, job.id),
+            inArray(publishJobs.status, [...RETRYABLE_STATUSES])
           )
-        );
-    }
-
-    const [updated] = await ctx.db
-      .update(publishJobs)
-      .set({
-        status: "QUEUED",
-        attempts: 0,
-        nextRunAt: new Date(),
-        lockedBy: null,
-        lockedAt: null,
-        lastErrorCode: null,
-        lastErrorMessage: null,
-      })
-      .where(
-        and(
-          eq(publishJobs.id, job.id),
-          inArray(publishJobs.status, [...RETRYABLE_STATUSES])
         )
-      )
-      .returning();
+        .returning();
+
+      if (!retried) {
+        return null;
+      }
+
+      if (shouldReconnect) {
+        await tx
+          .update(platformConnections)
+          .set({
+            status: "CONNECTED",
+            lastError: null,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(platformConnections.id, job.connectionId),
+              eq(platformConnections.workspaceId, job.workspaceId),
+              eq(platformConnections.status, "NEEDS_ACTION"),
+              ne(platformConnections.credentialsEncrypted, "")
+            )
+          );
+      }
+
+      return retried;
+    });
 
     if (!updated) {
       return Response.json(

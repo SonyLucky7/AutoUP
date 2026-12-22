@@ -14,7 +14,10 @@ import {
 } from "@autoup/core/db";
 import * as schema from "@autoup/core/db";
 import { validateHashtags } from "@autoup/core/seo";
-import { setAppContextForTests } from "@/lib/context";
+import {
+  setAppContextForTests,
+  setRequestDbRunnerForTests,
+} from "@/lib/context";
 import { GET as healthGet } from "@/app/api/health/route";
 import { POST as registerPost } from "@/app/api/auth/register/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
@@ -1511,5 +1514,79 @@ describe("autoup.dev web API routes", () => {
       .where(eq(platformConnections.id, igConn.id));
     expect(reconnected.status).toBe("CONNECTED");
     expect(reconnected.lastError).toBeNull();
+
+    // QUEUED job with reconnect: true returns 409 and leaves NEEDS_ACTION connection untouched
+    await db
+      .update(platformConnections)
+      .set({
+        status: "NEEDS_ACTION",
+        credentialsEncrypted: vault.encryptJson({ accessToken: "needs_reauth" }),
+        lastError: "Reauth required",
+      })
+      .where(eq(platformConnections.id, igConn.id));
+    await db
+      .update(publishJobs)
+      .set({ status: "QUEUED" })
+      .where(eq(publishJobs.id, targetJob.id));
+
+    const queuedRetryRes = await jobRetryPost(
+      makeRequest(`/api/jobs/${targetJob.id}/retry`, {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: { reconnect: true },
+      }),
+      { params: Promise.resolve({ id: targetJob.id }) }
+    );
+    expect(queuedRetryRes.status).toBe(409);
+    const [stillNeedsAction] = await db
+      .select()
+      .from(platformConnections)
+      .where(eq(platformConnections.id, igConn.id));
+    expect(stillNeedsAction.status).toBe("NEEDS_ACTION");
+    expect(stillNeedsAction.lastError).toBe("Reauth required");
+  });
+
+  it("rejects unauthenticated requests and invalid OAuth callbacks before opening a Postgres connection", async () => {
+    const dbRunnerSpy = vi.fn(async () => {
+      throw new Error("DB runner must not be called for invalid HMAC cookies or state");
+    });
+
+    const prevSessionSecret = process.env.AUTOUP_SESSION_SECRET;
+    const prevMasterKey = process.env.AUTOUP_MASTER_KEY;
+    const prevDbUrl = process.env.DATABASE_URL;
+    process.env.AUTOUP_SESSION_SECRET = TEST_SESSION_SECRET;
+    process.env.AUTOUP_MASTER_KEY = TEST_MASTER_KEY;
+    process.env.DATABASE_URL = "postgres://unused:unused@127.0.0.1:1/unused";
+
+    setAppContextForTests(null);
+    setRequestDbRunnerForTests(dbRunnerSpy);
+
+    try {
+      const missingRes = await authMeGet(makeRequest("/api/auth/me"));
+      expect(missingRes.status).toBe(401);
+
+      const tamperedRes = await authMeGet(
+        makeRequest("/api/auth/me", { cookie: "autoup_session=bad.signature" })
+      );
+      expect(tamperedRes.status).toBe(401);
+
+      const badOAuthRes = await oauthCallbackGet(
+        makeRequest("/api/oauth/google/callback?code=abc&state=forged", {
+          cookie: "autoup_oauth_state=different",
+        }),
+        { params: Promise.resolve({ provider: "google" }) }
+      );
+      expect(badOAuthRes.status).toBe(400);
+
+      expect(dbRunnerSpy).not.toHaveBeenCalled();
+    } finally {
+      setRequestDbRunnerForTests(null);
+      if (prevSessionSecret === undefined) delete process.env.AUTOUP_SESSION_SECRET;
+      else process.env.AUTOUP_SESSION_SECRET = prevSessionSecret;
+      if (prevMasterKey === undefined) delete process.env.AUTOUP_MASTER_KEY;
+      else process.env.AUTOUP_MASTER_KEY = prevMasterKey;
+      if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevDbUrl;
+    }
   });
 });

@@ -1,11 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import { scheduleRules, type AutoUpDb, type PublishPlatform } from "@autoup/core/db";
-import {
-  requireAuthUser,
-  requireOwnedWorkspace,
-  unauthorizedResponse,
-} from "@/lib/auth";
-import { withAppContext } from "@/lib/context";
+import { requireOwnedWorkspace, withAuthContext } from "@/lib/auth";
 import {
   asNonEmptyString,
   DEFAULT_SCHEDULE_RULES,
@@ -32,11 +27,7 @@ async function findWorkspaceRule(db: AutoUpDb, workspaceId: string) {
 }
 
 export async function GET(request: Request): Promise<Response> {
-  return withAppContext(async (ctx) => {
-    const user = await requireAuthUser(request, ctx);
-    if (!user) {
-      return unauthorizedResponse();
-    }
+  return withAuthContext(request, async (ctx, user) => {
 
     const url = new URL(request.url);
     const workspaceId = asNonEmptyString(url.searchParams.get("workspaceId"));
@@ -63,11 +54,7 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 export async function PUT(request: Request): Promise<Response> {
-  return withAppContext(async (ctx) => {
-    const user = await requireAuthUser(request, ctx);
-    if (!user) {
-      return unauthorizedResponse();
-    }
+  return withAuthContext(request, async (ctx, user) => {
 
     const body = await readJsonBody(request);
     if (!body) {

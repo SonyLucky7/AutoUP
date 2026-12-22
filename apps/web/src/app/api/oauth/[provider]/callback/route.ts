@@ -8,7 +8,7 @@ import {
   requireOwnedWorkspace,
   verifyOAuthState,
 } from "@/lib/auth";
-import { withAppContext } from "@/lib/context";
+import { getPublicAppUrl, getSessionSecret, withAppContext } from "@/lib/context";
 import {
   buildOAuthRedirectUri,
   findConnectionForPlatform,
@@ -43,54 +43,55 @@ export async function GET(
   request: Request,
   context: { params: Promise<{ provider: string }> }
 ): Promise<Response> {
+  // Validate provider, code, and HMAC state cookie BEFORE opening a Postgres connection.
+  const clearCookie = clearOAuthStateCookie(getPublicAppUrl());
+
+  const { provider } = await context.params;
+  if (!isOAuthProvider(provider)) {
+    return Response.json(
+      { error: "Unsupported OAuth provider" },
+      { status: 404, headers: { "set-cookie": clearCookie } }
+    );
+  }
+
+  const url = new URL(request.url);
+  const oauthError = asNonEmptyString(url.searchParams.get("error"));
+  if (oauthError) {
+    const desc = asNonEmptyString(url.searchParams.get("error_description")) ?? oauthError;
+    return Response.json(
+      { error: `OAuth authorization failed: ${desc}` },
+      { status: 400, headers: { "set-cookie": clearCookie } }
+    );
+  }
+
+  const code = asNonEmptyString(url.searchParams.get("code"));
+  const stateParam = asNonEmptyString(url.searchParams.get("state"));
+  const cookies = parseCookies(request.headers.get("cookie"));
+  const stateCookie = cookies[OAUTH_STATE_COOKIE_NAME];
+
+  if (!stateParam || !stateCookie || !statesMatch(stateParam, stateCookie)) {
+    return Response.json(
+      { error: "Invalid or mismatched OAuth state" },
+      { status: 400, headers: { "set-cookie": clearCookie } }
+    );
+  }
+
+  const statePayload = verifyOAuthState(stateParam, getSessionSecret());
+  if (!statePayload || statePayload.provider !== provider) {
+    return Response.json(
+      { error: "Invalid or expired OAuth state" },
+      { status: 400, headers: { "set-cookie": clearCookie } }
+    );
+  }
+
+  if (!code) {
+    return Response.json(
+      { error: "Missing authorization code" },
+      { status: 400, headers: { "set-cookie": clearCookie } }
+    );
+  }
+
   return withAppContext(async (ctx) => {
-    const clearCookie = clearOAuthStateCookie(ctx.appUrl);
-
-    const { provider } = await context.params;
-    if (!isOAuthProvider(provider)) {
-      return Response.json(
-        { error: "Unsupported OAuth provider" },
-        { status: 404, headers: { "set-cookie": clearCookie } }
-      );
-    }
-
-    const url = new URL(request.url);
-    const oauthError = asNonEmptyString(url.searchParams.get("error"));
-    if (oauthError) {
-      const desc = asNonEmptyString(url.searchParams.get("error_description")) ?? oauthError;
-      return Response.json(
-        { error: `OAuth authorization failed: ${desc}` },
-        { status: 400, headers: { "set-cookie": clearCookie } }
-      );
-    }
-
-    const code = asNonEmptyString(url.searchParams.get("code"));
-    const stateParam = asNonEmptyString(url.searchParams.get("state"));
-    const cookies = parseCookies(request.headers.get("cookie"));
-    const stateCookie = cookies[OAUTH_STATE_COOKIE_NAME];
-
-    if (!stateParam || !stateCookie || !statesMatch(stateParam, stateCookie)) {
-      return Response.json(
-        { error: "Invalid or mismatched OAuth state" },
-        { status: 400, headers: { "set-cookie": clearCookie } }
-      );
-    }
-
-    const statePayload = verifyOAuthState(stateParam, ctx.sessionSecret);
-    if (!statePayload || statePayload.provider !== provider) {
-      return Response.json(
-        { error: "Invalid or expired OAuth state" },
-        { status: 400, headers: { "set-cookie": clearCookie } }
-      );
-    }
-
-    if (!code) {
-      return Response.json(
-        { error: "Missing authorization code" },
-        { status: 400, headers: { "set-cookie": clearCookie } }
-      );
-    }
-
     const owned = await requireOwnedWorkspace(
       ctx.db,
       statePayload.userId,

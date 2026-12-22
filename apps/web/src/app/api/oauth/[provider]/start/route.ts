@@ -1,11 +1,9 @@
 import {
   createOAuthStateCookie,
-  requireAuthUser,
   requireOwnedWorkspace,
   signOAuthState,
-  unauthorizedResponse,
+  withAuthContext,
 } from "@/lib/auth";
-import { withAppContext } from "@/lib/context";
 import {
   buildOAuthRedirectUri,
   findConnectionForPlatform,
@@ -22,11 +20,7 @@ export async function GET(
   request: Request,
   context: { params: Promise<{ provider: string }> }
 ): Promise<Response> {
-  return withAppContext(async (ctx) => {
-    const user = await requireAuthUser(request, ctx);
-    if (!user) {
-      return unauthorizedResponse();
-    }
+  return withAuthContext(request, async (ctx, user) => {
 
     const { provider } = await context.params;
     if (!isOAuthProvider(provider)) {

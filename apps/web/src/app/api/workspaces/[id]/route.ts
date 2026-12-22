@@ -1,11 +1,6 @@
 import { eq } from "drizzle-orm";
 import { workspaces } from "@autoup/core/db";
-import {
-  requireAuthUser,
-  requireOwnedWorkspace,
-  unauthorizedResponse,
-} from "@/lib/auth";
-import { withAppContext } from "@/lib/context";
+import { requireOwnedWorkspace, withAuthContext } from "@/lib/auth";
 import {
   asNonEmptyString,
   isValidTimeZone,
@@ -17,11 +12,7 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ): Promise<Response> {
-  return withAppContext(async (ctx) => {
-    const user = await requireAuthUser(request, ctx);
-    if (!user) {
-      return unauthorizedResponse();
-    }
+  return withAuthContext(request, async (ctx, user) => {
 
     const { id } = await context.params;
     const owned = await requireOwnedWorkspace(ctx.db, user.id, id);

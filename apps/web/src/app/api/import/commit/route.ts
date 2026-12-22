@@ -13,12 +13,7 @@ import {
 } from "@autoup/core/db";
 import { computeSequentialSlots } from "@autoup/core/scheduler";
 import { generatePlatformSeo, validateHashtags } from "@autoup/core/seo";
-import {
-  requireAuthUser,
-  requireOwnedWorkspace,
-  unauthorizedResponse,
-} from "@/lib/auth";
-import { withAppContext } from "@/lib/context";
+import { requireOwnedWorkspace, withAuthContext } from "@/lib/auth";
 import {
   asNonEmptyString,
   DEFAULT_SCHEDULE_RULES,
@@ -76,11 +71,7 @@ function normalizeTagsCsv(tags: string[] | string | undefined, fallback: string[
 }
 
 export async function POST(request: Request): Promise<Response> {
-  return withAppContext(async (ctx) => {
-    const user = await requireAuthUser(request, ctx);
-    if (!user) {
-      return unauthorizedResponse();
-    }
+  return withAuthContext(request, async (ctx, user) => {
 
     const body = await readJsonBody(request);
     if (!body) {

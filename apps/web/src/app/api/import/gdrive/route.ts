@@ -14,12 +14,8 @@ import {
 } from "@autoup/core/media";
 import { computeSequentialSlots } from "@autoup/core/scheduler";
 import { generatePlatformSeo, type GeneratedSeo } from "@autoup/core/seo";
-import {
-  requireAuthUser,
-  requireOwnedWorkspace,
-  unauthorizedResponse,
-} from "@/lib/auth";
-import { withAppContext, type AppContext } from "@/lib/context";
+import { requireOwnedWorkspace, withAuthContext } from "@/lib/auth";
+import type { AppContext } from "@/lib/context";
 import { GOOGLE_TOKEN_URL, resolveOAuthAppCredentials } from "@/lib/oauth";
 import {
   asNonEmptyString,
@@ -177,11 +173,7 @@ async function resolveDriveAccessToken(
 }
 
 export async function POST(request: Request): Promise<Response> {
-  return withAppContext(async (ctx) => {
-    const user = await requireAuthUser(request, ctx);
-    if (!user) {
-      return unauthorizedResponse();
-    }
+  return withAuthContext(request, async (ctx, user) => {
 
     const body = await readJsonBody(request);
     if (!body) {

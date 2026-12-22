@@ -1,19 +1,10 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { publishJobs } from "@autoup/core/db";
-import {
-  requireAuthUser,
-  requireOwnedWorkspace,
-  unauthorizedResponse,
-} from "@/lib/auth";
-import { withAppContext } from "@/lib/context";
+import { requireOwnedWorkspace, withAuthContext } from "@/lib/auth";
 import { asNonEmptyString, isUuid, readJsonBody } from "@/lib/validation";
 
 export async function POST(request: Request): Promise<Response> {
-  return withAppContext(async (ctx) => {
-    const user = await requireAuthUser(request, ctx);
-    if (!user) {
-      return unauthorizedResponse();
-    }
+  return withAuthContext(request, async (ctx, user) => {
 
     const body = await readJsonBody(request);
     if (!body) {
