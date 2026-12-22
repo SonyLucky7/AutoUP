@@ -102,7 +102,12 @@ function redactSecret(text: string, secret: string): string {
   if (!secret) {
     return text;
   }
-  return text.split(secret).join("[REDACTED]");
+  let redacted = text.split(secret).join("[REDACTED]");
+  const encoded = encodeURIComponent(secret);
+  if (encoded !== secret) {
+    redacted = redacted.split(encoded).join("[REDACTED]");
+  }
+  return redacted;
 }
 
 function extractMetaError(payload: unknown): ParsedMetaError | undefined {
@@ -180,7 +185,13 @@ async function fetchMetaGraphJson(
   accessToken: string,
   fetchImpl: typeof fetch
 ): Promise<{ ok: true; payload: unknown } | { ok: false; error: MetaTrendApiError }> {
-  const response = await fetchImpl(url);
+  let response: Response;
+  try {
+    response = await fetchImpl(url);
+  } catch (err) {
+    const rawMessage = err instanceof Error ? err.message : String(err);
+    throw new Error(redactSecret(rawMessage, accessToken));
+  }
   const payload = await readJsonPayload(response);
   const parsedError = extractMetaError(payload);
 

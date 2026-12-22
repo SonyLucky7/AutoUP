@@ -167,6 +167,10 @@ function stripHashtags(text: string): string {
     .trim();
 }
 
+function stripHashSymbols(text: string): string {
+  return text.replace(/#/g, "").replace(/[ \t]{2,}/g, " ").trim();
+}
+
 function extractStemWords(text: string): string[] {
   return text
     .split(/[^\p{L}\p{N}]+/u)
@@ -333,14 +337,15 @@ function buildDeterministicSeo(input: SeoGenerateInput): GeneratedSeo {
     throw new RangeError(`maxHashtags must be a non-negative integer, got ${maxHashtags}`);
   }
 
-  const subjects = splitListInput(input.featuredSubjects);
-  const category = input.category?.trim() ?? "";
+  const rawSubjects = splitListInput(input.featuredSubjects);
+  const subjects = rawSubjects.map(stripHashSymbols).filter(Boolean);
+  const category = input.category ? stripHashSymbols(input.category) : "";
   const orderIndex = input.orderIndex ?? 0;
   const rawTitle = input.title?.trim() || humanizeFilename(input.filename);
   const cleanBaseTitle = stripHashtags(rawTitle) || humanizeFilename(input.filename);
   const cta = CTA_LINES[Math.abs(orderIndex) % CTA_LINES.length];
 
-  const tags = collectCandidateTags(input, cleanBaseTitle, subjects, lowercaseOnly, maxHashtags);
+  const tags = collectCandidateTags(input, cleanBaseTitle, rawSubjects, lowercaseOnly, maxHashtags);
   const hashtags = tags.map((tag) => `#${tag}`);
 
   if (input.platform === "youtube") {
@@ -361,7 +366,7 @@ function buildDeterministicSeo(input: SeoGenerateInput): GeneratedSeo {
     bodyLines.push(cta);
 
     const description = buildCaption(bodyLines, hashtags);
-    validateHashtags(hashtags.join(" "), { maxHashtags, lowercaseOnly });
+    validateHashtags(description, { maxHashtags, lowercaseOnly });
     return {
       platform: "youtube",
       title,

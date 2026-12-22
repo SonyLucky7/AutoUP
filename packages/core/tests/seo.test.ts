@@ -259,6 +259,30 @@ describe("refreshLiveIgTrends", () => {
     expect(report.samplePostsAnalyzed).toBe(1);
     expect(report.rankedTags).toEqual([{ tag: "carcrash", score: 150 }]);
   });
+
+  it("redacts raw and URL-encoded access tokens when fetchImpl rejects with a URL error", async () => {
+    const rawToken = "EAAB/secret+token=value&foo";
+    const encodedToken = encodeURIComponent(rawToken);
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      throw new Error(`request failed for ${String(input)} (raw: ${rawToken})`);
+    });
+
+    await expect(
+      refreshLiveIgTrends({
+        igUserId: "123",
+        accessToken: rawToken,
+        seedTags: ["cooking"],
+        fetchImpl: fetchMock,
+      })
+    ).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(Error);
+      const message = (err as Error).message;
+      expect(message).not.toContain(rawToken);
+      expect(message).not.toContain(encodedToken);
+      expect(message).toContain("[REDACTED]");
+      return true;
+    });
+  });
 });
 
 describe("validateHashtags", () => {
@@ -359,6 +383,36 @@ describe("generatePlatformSeo", () => {
     expect(
       validateHashtags(result.caption, { maxHashtags: 5, lowercaseOnly: true, exactCount: true })
     ).toEqual(result.hashtags);
+  });
+
+  it("strips hash prefixes from featuredSubjects and category so Instagram captions and YouTube descriptions stay valid", async () => {
+    const igResult = await generatePlatformSeo({
+      platform: "instagram",
+      filename: "010_GarlicPasta.mp4",
+      featuredSubjects: ["#Pasta", "#QuickMeals"],
+      category: "#Cooking",
+      rule: { maxHashtags: 5, lowercaseTagsOnly: true },
+    });
+
+    expect(
+      validateHashtags(igResult.caption, { maxHashtags: 5, lowercaseOnly: true, exactCount: true })
+    ).toEqual(igResult.hashtags);
+    expect(igResult.caption).toContain("Pasta, QuickMeals");
+    expect(igResult.caption).toContain("Cooking");
+
+    const ytResult = await generatePlatformSeo({
+      platform: "youtube",
+      filename: "011_GarlicPasta.mp4",
+      title: "10 Minute Garlic Butter Pasta",
+      featuredSubjects: ["#Pasta", "#QuickMeals"],
+      category: "#Cooking",
+      rule: { maxHashtags: 5, lowercaseTagsOnly: true },
+    });
+
+    expect(
+      validateHashtags(ytResult.description, { maxHashtags: 5, lowercaseOnly: true })
+    ).toEqual(ytResult.hashtags);
+    expect(ytResult.description).toContain("Pasta, QuickMeals");
   });
 
   it("enforces maxHashtags and lowercaseTagsOnly for Facebook Reels", async () => {
