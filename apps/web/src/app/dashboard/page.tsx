@@ -57,12 +57,15 @@ export default function DashboardPage() {
 
   activeWorkspaceIdRef.current = session.activeWorkspaceId;
 
-  const loadWorkspaceData = useCallback(async (workspaceId: string, signal?: AbortSignal) => {
-    loadAbortRef.current?.abort();
-    const controller = signal ? null : new AbortController();
-    const activeSignal = signal ?? controller!.signal;
-    if (controller) {
-      loadAbortRef.current = controller;
+  const loadWorkspaceData = useCallback(async (workspaceId: string, externalSignal?: AbortSignal) => {
+    if (loadAbortRef.current && loadAbortRef.current.signal !== externalSignal) {
+      loadAbortRef.current.abort();
+      loadAbortRef.current = null;
+    }
+    const ownedController = externalSignal ? null : new AbortController();
+    const activeSignal = externalSignal ?? ownedController!.signal;
+    if (ownedController) {
+      loadAbortRef.current = ownedController;
     }
 
     setLoadingData(true);
@@ -110,6 +113,9 @@ export default function DashboardPage() {
         text: err instanceof Error ? err.message : "Failed to load dashboard data",
       });
     } finally {
+      if (ownedController && loadAbortRef.current === ownedController) {
+        loadAbortRef.current = null;
+      }
       if (!activeSignal.aborted && activeWorkspaceIdRef.current === workspaceId) {
         setLoadingData(false);
       }
@@ -129,14 +135,12 @@ export default function DashboardPage() {
     }
 
     const controller = new AbortController();
-    loadAbortRef.current = controller;
     void loadWorkspaceData(session.activeWorkspaceId, controller.signal);
 
     return () => {
       controller.abort();
-      if (loadAbortRef.current === controller) {
-        loadAbortRef.current = null;
-      }
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
     };
   }, [session.activeWorkspaceId, loadWorkspaceData]);
 
