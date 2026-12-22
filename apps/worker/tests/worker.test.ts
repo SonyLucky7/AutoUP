@@ -28,6 +28,29 @@ import { ensureFreshConnectionCredentials } from "../src/oauth.js";
 import { executeClaimedJob, runWorkerTick } from "../src/runner.js";
 import { loadWorkerConfig } from "../src/index.js";
 
+const mockHeadObject = vi.fn();
+const mockPresignGetUrl = vi.fn();
+const mockGetPublicUrl = vi.fn();
+let useMockR2 = false;
+
+vi.mock("@autoup/core/media", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@autoup/core/media")>();
+  return {
+    ...actual,
+    createR2Client: (cfg: Parameters<typeof actual.createR2Client>[0]) => {
+      if (!useMockR2) {
+        return actual.createR2Client(cfg);
+      }
+      return {
+        presignPutUrl: vi.fn(),
+        presignGetUrl: mockPresignGetUrl,
+        getPublicUrl: mockGetPublicUrl,
+        headObject: mockHeadObject,
+      };
+    },
+  };
+});
+
 const TEST_MASTER_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 async function createTestDb(): Promise<{
@@ -287,6 +310,8 @@ describe("@autoup/worker", () => {
 
       const [updatedJob2] = await db.select().from(publishJobs).where(eq(publishJobs.id, job2.id));
       expect(updatedJob2.status).toBe("NEEDS_ACTION");
+      // Skipped same-batch job must NOT burn an attempt.
+      expect(updatedJob2.attempts).toBe(0);
 
       const [updatedConn] = await db
         .select()
@@ -369,8 +394,9 @@ describe("@autoup/worker", () => {
       expect(afterFirst.attempts).toBe(1);
       expect(afterFirst.lockedBy).toBeNull();
       expect(afterFirst.lastErrorCode).toBe("META_MEDIA_2207077");
-      const expectedDelayMs = retryBackoffMinutes(1) * 60_000;
+      const expectedDelayMs = retryBackoffMinutes(0) * 60_000;
       const actualDelayMs = afterFirst.nextRunAt.getTime() - beforeFirst;
+      expect(expectedDelayMs).toBe(2 * 60_000);
       expect(actualDelayMs).toBeGreaterThanOrEqual(expectedDelayMs - 5_000);
       expect(actualDelayMs).toBeLessThanOrEqual(expectedDelayMs + 10_000);
       expect(webhookCalls).toHaveLength(0);
@@ -425,6 +451,7 @@ describe("@autoup/worker", () => {
 
       const [updated] = await db.select().from(publishJobs).where(eq(publishJobs.id, job.id));
       expect(updated.status).toBe("RETRY");
+      expect(updated.attempts).toBe(0);
       expect(updated.lastErrorCode).toBe("YT_UPLOAD_LIMIT_EXCEEDED");
       expect(updated.lockedBy).toBeNull();
       const delayMinutes = (updated.nextRunAt.getTime() - before) / 60_000;
@@ -993,5 +1020,354 @@ describe("@autoup/worker", () => {
     expect(cfg.once).toBe(true);
     expect(cfg.deps.batchSize).toBe(5);
     expect(cfg.deps.staleLockMinutes).toBe(15);
+  });
+
+  it("pauses only Drive on HTTP 401 download error and skips jobs cleanly when Drive is NEEDS_ACTION", async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const webhookUrl = "https://hooks.autoup.dev/drive-401-hook";
+      const { vault, workspace, connection: igConn, asset, job } = await seedJobFixture(db, {
+        dryRun: false,
+        platform: "instagram",
+        authMode: "byok_token",
+        sourceType: "gdrive",
+        sourceKey: "drv_401_file",
+        webhookUrl,
+        credentials: {
+          accessToken: "ig-healthy-token",
+          igUserId: "ig_healthy_1",
+        },
+      });
+
+      const [driveConn] = await db
+        .insert(platformConnections)
+        .values({
+          workspaceId: workspace.id,
+          platform: "gdrive",
+          authMode: "byok_token",
+          status: "CONNECTED",
+          accountLabel: "Drive Token",
+          externalAccountId: "drv_401_conn",
+          credentialsEncrypted: vault.encryptJson({ accessToken: "expired-drive-tok" }),
+        })
+        .returning();
+
+      await db.insert(trendSnapshots).values({
+        workspaceId: workspace.id,
+        platform: "instagram",
+        seedTagsJson: ["reels"],
+        rankedTagsJson: [{ tag: "reels", score: 1000 }],
+        samplePostsAnalyzed: 1,
+        fetchedAt: new Date(),
+        expiresAt: new Date(Date.now() + 6 * 60 * 60 * 1000),
+      });
+
+      const webhookCalls: Record<string, unknown>[] = [];
+      const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+        const url = String(input);
+        if (url === webhookUrl) {
+          webhookCalls.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return new Response("ok", { status: 200 });
+        }
+        if (url.includes("googleapis.com/drive/v3/files/")) {
+          return new Response("Unauthorized", { status: 401 });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+
+      await executeClaimedJob(db, vault, job, { fetchImpl: mockFetch });
+
+      const [driveAfter] = await db
+        .select()
+        .from(platformConnections)
+        .where(eq(platformConnections.id, driveConn.id));
+      expect(driveAfter.status).toBe("NEEDS_ACTION");
+
+      const [igAfter] = await db
+        .select()
+        .from(platformConnections)
+        .where(eq(platformConnections.id, igConn.id));
+      expect(igAfter.status).toBe("CONNECTED");
+
+      const [jobAfter] = await db.select().from(publishJobs).where(eq(publishJobs.id, job.id));
+      expect(jobAfter.status).toBe("NEEDS_ACTION");
+      expect(jobAfter.lastErrorCode).toBe("HTTP_401");
+      expect(webhookCalls).toHaveLength(1);
+      expect(webhookCalls[0].connectionId).toBe(driveConn.id);
+
+      // Next job with Drive already NEEDS_ACTION must transition to NEEDS_ACTION without FAILED/JOB_FAILED webhook.
+      const [job2] = await db
+        .insert(publishJobs)
+        .values({
+          workspaceId: workspace.id,
+          assetId: asset.id,
+          connectionId: igConn.id,
+          platform: "instagram",
+          slotKey: "2026-12-23 20:30-drive-paused",
+          scheduledAt: new Date(Date.now() - 5_000),
+          nextRunAt: new Date(Date.now() - 5_000),
+          status: "QUEUED",
+          attempts: 0,
+          maxAttempts: 3,
+        })
+        .returning();
+
+      await executeClaimedJob(db, vault, job2, { fetchImpl: mockFetch });
+
+      const [job2After] = await db.select().from(publishJobs).where(eq(publishJobs.id, job2.id));
+      expect(job2After.status).toBe("NEEDS_ACTION");
+      expect(job2After.lastErrorCode).toBe("DRIVE_CONNECTION_PAUSED");
+      expect(webhookCalls).toHaveLength(1);
+    } finally {
+      await close();
+    }
+  });
+
+  it("resolves R2 bytesSize via headObject and redacts R2 credentials and presigned URLs from error logs", async () => {
+    const { db, close } = await createTestDb();
+    useMockR2 = true;
+    try {
+      const { vault, asset, job } = await seedJobFixture(db, {
+        dryRun: false,
+        platform: "instagram",
+        authMode: "byok_token",
+        sourceType: "r2",
+        sourceKey: "clips/r2_null_size.mp4",
+        credentials: {
+          accessToken: "ig-r2-tok",
+          igUserId: "ig_r2_1",
+        },
+      });
+      await db.update(mediaAssets).set({ bytesSize: null }).where(eq(mediaAssets.id, asset.id));
+
+      const secretAccessKeyId = "R2_KEY_SECRET_ABC123";
+      const secretKey = "R2_SECRET_XYZ987654";
+      const presignedUrl =
+        "https://acct.r2.cloudflarestorage.com/autoup-media/clips/r2_null_size.mp4?X-Amz-Signature=deadbeefsecret";
+
+      mockHeadObject.mockResolvedValueOnce({ bytesSize: 42_000, contentType: "video/mp4" });
+      mockPresignGetUrl.mockResolvedValueOnce(presignedUrl);
+      mockGetPublicUrl.mockReturnValueOnce(null);
+
+      let seenBytesSize = -1;
+      await executeClaimedJob(db, vault, job, {
+        r2Config: {
+          endpoint: "https://acct.r2.cloudflarestorage.com",
+          bucket: "autoup-media",
+          accessKeyId: secretAccessKeyId,
+          secretAccessKey: secretKey,
+        },
+        fetchImpl: vi.fn(async (input) => {
+          const url = String(input);
+          if (url.includes("/ig_hashtag_search") || url.includes("/top_media")) {
+            return new Response(JSON.stringify({ data: [] }), { status: 200 });
+          }
+          throw new Error(`Unexpected URL: ${url}`);
+        }),
+        adapterFactory: () => ({
+          platform: "instagram",
+          publish: async (ctx) => {
+            seenBytesSize = ctx.media.bytesSize;
+            throw new PlatformApiError({
+              status: 422,
+              message: `Upload failed using ${secretAccessKeyId} ${secretKey} ${presignedUrl}`,
+            });
+          },
+        }),
+      });
+
+      expect(mockHeadObject).toHaveBeenCalledWith("clips/r2_null_size.mp4");
+      expect(seenBytesSize).toBe(42_000);
+
+      const [failedJob] = await db.select().from(publishJobs).where(eq(publishJobs.id, job.id));
+      expect(failedJob.status).toBe("FAILED");
+      expect(failedJob.lastErrorMessage).not.toContain(secretAccessKeyId);
+      expect(failedJob.lastErrorMessage).not.toContain(secretKey);
+      expect(failedJob.lastErrorMessage).not.toContain("deadbeefsecret");
+
+      const logs = await db.select().from(publishLogs).where(eq(publishLogs.jobId, job.id));
+      for (const log of logs) {
+        expect(log.message).not.toContain(secretAccessKeyId);
+        expect(log.message).not.toContain(secretKey);
+        expect(log.message).not.toContain("deadbeefsecret");
+      }
+    } finally {
+      useMockR2 = false;
+      mockHeadObject.mockReset();
+      mockPresignGetUrl.mockReset();
+      mockGetPublicUrl.mockReset();
+      await close();
+    }
+  });
+
+  it("falls back to oauthEnv as a complete pair instead of mixing partial BYOK credentials", async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const { vault, connection } = await seedJobFixture(db, {
+        platform: "youtube",
+        authMode: "oauth",
+        credentials: {
+          accessToken: "old-yt-tok",
+          refreshToken: "yt-refresh-tok",
+        },
+        byokAppConfig: {
+          clientId: "partial-byok-id-only",
+        },
+        tokenExpiresAt: new Date(Date.now() + 2 * 60 * 1000),
+      });
+
+      let capturedBody = "";
+      await ensureFreshConnectionCredentials(
+        db,
+        vault,
+        connection,
+        {
+          googleClientId: "env-paired-id",
+          googleClientSecret: "env-paired-secret",
+        },
+        vi.fn(async (_input, init) => {
+          capturedBody = String(init?.body ?? "");
+          return new Response(
+            JSON.stringify({ access_token: "fresh-yt-tok", expires_in: 3600 }),
+            { status: 200 }
+          );
+        })
+      );
+
+      const params = new URLSearchParams(capturedBody);
+      expect(params.get("client_id")).toBe("env-paired-id");
+      expect(params.get("client_secret")).toBe("env-paired-secret");
+    } finally {
+      await close();
+    }
+  });
+
+  it("expires transient retries as FAILED once graceMinutes is exceeded and redacts webhookUrl on delivery failure", async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const webhookUrl = "https://hooks.autoup.dev/secret-webhook-token-999";
+      const { vault, job } = await seedJobFixture(db, {
+        dryRun: true,
+        platform: "instagram",
+        maxAttempts: 5,
+        graceMinutes: 10,
+        scheduledAt: new Date(Date.now() - 20 * 60 * 1000),
+        webhookUrl,
+      });
+
+      const mockFetch: typeof fetch = vi.fn(async () => {
+        throw new Error(`POST ${webhookUrl} connection reset`);
+      });
+
+      await executeClaimedJob(db, vault, job, {
+        fetchImpl: mockFetch,
+        adapterFactory: () => ({
+          platform: "instagram",
+          publish: async () => {
+            throw new PlatformApiError({
+              status: 400,
+              code: 2207077,
+              message: "Transient media fetch error 2207077",
+            });
+          },
+        }),
+      });
+
+      const [updated] = await db.select().from(publishJobs).where(eq(publishJobs.id, job.id));
+      expect(updated.status).toBe("FAILED");
+      expect(updated.attempts).toBe(1);
+
+      const logs = await db.select().from(publishLogs).where(eq(publishLogs.jobId, job.id));
+      const warnLog = logs.find((l) => l.level === "WARN");
+      expect(warnLog).toBeDefined();
+      expect(warnLog!.message).not.toContain(webhookUrl);
+      expect(warnLog!.message).toContain("[REDACTED]");
+    } finally {
+      await close();
+    }
+  });
+
+  it("skips live IG trend refresh when explicit resolvedCaption is already populated", async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const { vault, job } = await seedJobFixture(db, {
+        dryRun: false,
+        platform: "instagram",
+        authMode: "byok_token",
+        sourceType: "gdrive",
+        sourceKey: "drv_explicit_cap",
+        credentials: {
+          accessToken: "ig-explicit-tok",
+          igUserId: "ig_explicit_1",
+        },
+      });
+      await db
+        .update(publishJobs)
+        .set({ resolvedCaption: "Explicit caption #one #two #three #four #five" })
+        .where(eq(publishJobs.id, job.id));
+      const [explicitJob] = await db.select().from(publishJobs).where(eq(publishJobs.id, job.id));
+
+      const fetchSpy = vi.fn<typeof fetch>(async (input) => {
+        throw new Error(`Unexpected fetch URL: ${String(input)}`);
+      });
+
+      await executeClaimedJob(db, vault, explicitJob, {
+        fetchImpl: fetchSpy,
+        adapterFactory: () => ({
+          platform: "instagram",
+          publish: async () => {
+            throw new PlatformApiError({ status: 422, message: "Stop before drive" });
+          },
+        }),
+      });
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      await close();
+    }
+  });
+
+  it("suppresses duplicate NEEDS_ACTION webhook alerts when connection is already paused", async () => {
+    const { db, close } = await createTestDb();
+    try {
+      const webhookUrl = "https://hooks.autoup.dev/dedupe-hook";
+      const { vault, connection, job } = await seedJobFixture(db, {
+        dryRun: true,
+        platform: "instagram",
+        webhookUrl,
+      });
+
+      const webhookCalls: unknown[] = [];
+      const mockFetch: typeof fetch = vi.fn(async () => {
+        webhookCalls.push(1);
+        return new Response("ok", { status: 200 });
+      });
+
+      await executeClaimedJob(db, vault, job, {
+        fetchImpl: mockFetch,
+        adapterFactory: () => ({
+          platform: "instagram",
+          publish: async () => {
+            // Simulate a concurrent worker transitioning the connection just before our UPDATE runs.
+            await db
+              .update(platformConnections)
+              .set({ status: "NEEDS_ACTION" })
+              .where(eq(platformConnections.id, connection.id));
+            throw new PlatformApiError({
+              status: 400,
+              code: 190,
+              error_subcode: 5258005,
+              message: "Checkpoint",
+            });
+          },
+        }),
+      });
+
+      const [updatedJob] = await db.select().from(publishJobs).where(eq(publishJobs.id, job.id));
+      expect(updatedJob.status).toBe("NEEDS_ACTION");
+      expect(webhookCalls).toHaveLength(0);
+    } finally {
+      await close();
+    }
   });
 });

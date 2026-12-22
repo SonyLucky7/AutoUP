@@ -137,6 +137,21 @@ function decryptSafely<T>(vault: CryptoVault, encoded: string, label: string): T
   }
 }
 
+function resolveCredentialPair(
+  byokId: string | undefined,
+  byokSecret: string | undefined,
+  envId: string | undefined,
+  envSecret: string | undefined
+): { id?: string; secret?: string } {
+  if (byokId && byokSecret) {
+    return { id: byokId, secret: byokSecret };
+  }
+  if (envId && envSecret) {
+    return { id: envId, secret: envSecret };
+  }
+  return {};
+}
+
 export async function ensureFreshConnectionCredentials(
   db: AutoUpDb,
   vault: CryptoVault,
@@ -199,14 +214,12 @@ export async function ensureFreshConnectionCredentials(
     }
 
     const refreshToken = asNonEmptyString(raw.refreshToken);
-    const clientId =
-      asNonEmptyString(byok?.clientId) ??
-      asNonEmptyString(byok?.googleClientId) ??
-      asNonEmptyString(oauthEnv.googleClientId);
-    const clientSecret =
-      asNonEmptyString(byok?.clientSecret) ??
-      asNonEmptyString(byok?.googleClientSecret) ??
-      asNonEmptyString(oauthEnv.googleClientSecret);
+    const { id: clientId, secret: clientSecret } = resolveCredentialPair(
+      asNonEmptyString(byok?.clientId) ?? asNonEmptyString(byok?.googleClientId),
+      asNonEmptyString(byok?.clientSecret) ?? asNonEmptyString(byok?.googleClientSecret),
+      asNonEmptyString(oauthEnv.googleClientId),
+      asNonEmptyString(oauthEnv.googleClientSecret)
+    );
 
     const secrets = [existingAccessToken, refreshToken, clientSecret].filter(
       (value): value is string => Boolean(value)
@@ -293,14 +306,12 @@ export async function ensureFreshConnectionCredentials(
 
   const isMetaPlatform = conn.platform === "instagram" || conn.platform === "facebook";
   if (conn.authMode === "oauth" && isMetaPlatform) {
-    const appId =
-      asNonEmptyString(byok?.appId) ??
-      asNonEmptyString(byok?.metaAppId) ??
-      asNonEmptyString(oauthEnv.metaAppId);
-    const appSecret =
-      asNonEmptyString(byok?.appSecret) ??
-      asNonEmptyString(byok?.metaAppSecret) ??
-      asNonEmptyString(oauthEnv.metaAppSecret);
+    const { id: appId, secret: appSecret } = resolveCredentialPair(
+      asNonEmptyString(byok?.appId) ?? asNonEmptyString(byok?.metaAppId),
+      asNonEmptyString(byok?.appSecret) ?? asNonEmptyString(byok?.metaAppSecret),
+      asNonEmptyString(oauthEnv.metaAppId),
+      asNonEmptyString(oauthEnv.metaAppSecret)
+    );
 
     const needsExchange =
       Boolean(existingAccessToken) &&

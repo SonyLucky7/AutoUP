@@ -276,6 +276,7 @@ export async function executeClaimedJob(
   let resolvedTitle: string | null = job.resolvedTitle;
   let resolvedTags: string | null = job.resolvedTags;
 
+  let persistedAttempts = job.attempts;
   const ensureTempDir = async (): Promise<string> => {
     if (!tempDir) {
       tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "autoup-job-"));
@@ -289,12 +290,6 @@ export async function executeClaimedJob(
     message: string,
     meta?: Record<string, unknown>
   ): Promise<void> => recordLog(db, job.id, knownSecrets, step, level, message, meta);
-
-  // Persist incremented attempt count immediately so stale-lock recovery respects max_attempts.
-  await db
-    .update(publishJobs)
-    .set({ attempts: nextAttempt })
-    .where(eq(publishJobs.id, job.id));
 
   try {
     const [wsRow] = await db
@@ -341,6 +336,14 @@ export async function executeClaimedJob(
       return;
     }
 
+    // Persist incremented attempt count only after confirming the connection is active,
+    // so skipped same-batch jobs do not burn attempts while stale-lock recovery still respects max_attempts.
+    await db
+      .update(publishJobs)
+      .set({ attempts: nextAttempt })
+      .where(eq(publishJobs.id, job.id));
+    persistedAttempts = nextAttempt;
+
     const [asset] = await db
       .select()
       .from(mediaAssets)
@@ -382,74 +385,6 @@ export async function executeClaimedJob(
       };
     }
 
-    // Load cached trend snapshot and refresh IG trends when stale/missing (live runs only).
-    let trendReport: TrendReport | null = null;
-    if (job.platform === "instagram" || job.platform === "youtube") {
-      const [latestSnapshot] = await db
-        .select()
-        .from(trendSnapshots)
-        .where(
-          and(
-            eq(trendSnapshots.workspaceId, workspace.id),
-            eq(trendSnapshots.platform, job.platform)
-          )
-        )
-        .orderBy(desc(trendSnapshots.fetchedAt))
-        .limit(1);
-
-      const now = new Date();
-      const hasFreshSnapshot = Boolean(latestSnapshot && latestSnapshot.expiresAt > now);
-      if (hasFreshSnapshot && latestSnapshot) {
-        trendReport = toTrendReport(latestSnapshot);
-      } else if (
-        job.platform === "instagram" &&
-        !workspace.dryRun &&
-        publishCredentials.igUserId &&
-        publishCredentials.accessToken
-      ) {
-        const assetSeeds = parseCsvTags(asset.tagsCsv).slice(0, 3);
-        const seedTags = assetSeeds.length > 0 ? assetSeeds : ["reels", "trending", "viral"];
-        try {
-          const freshReport = await refreshLiveIgTrends({
-            igUserId: publishCredentials.igUserId,
-            accessToken: publishCredentials.accessToken,
-            seedTags,
-            apiVersion: publishCredentials.graphApiVersion,
-            fetchImpl,
-          });
-          trendReport = freshReport;
-          await db.insert(trendSnapshots).values({
-            workspaceId: workspace.id,
-            platform: "instagram",
-            seedTagsJson: seedTags,
-            rankedTagsJson: freshReport.rankedTags,
-            samplePostsAnalyzed: freshReport.samplePostsAnalyzed,
-            fetchedAt: now,
-            expiresAt: new Date(now.getTime() + SIX_HOURS_MS),
-          });
-          await appendLog("seo", "INFO", "Refreshed live Instagram trend snapshot", {
-            samplePostsAnalyzed: freshReport.samplePostsAnalyzed,
-            rankedTagCount: freshReport.rankedTags.length,
-          });
-        } catch (err) {
-          if (isFatalTrendError(err)) {
-            throw err;
-          }
-          const rawMsg = err instanceof Error ? err.message : String(err);
-          await appendLog(
-            "seo",
-            "WARN",
-            `Instagram trend refresh failed (${redactSecrets(rawMsg, knownSecrets)}); falling back to cached snapshot`
-          );
-          if (latestSnapshot) {
-            trendReport = toTrendReport(latestSnapshot);
-          }
-        }
-      } else if (latestSnapshot) {
-        trendReport = toTrendReport(latestSnapshot);
-      }
-    }
-
     const hasExplicitCaption = Boolean(job.resolvedCaption?.trim());
     const hasExplicitTitle = job.platform !== "youtube" || Boolean(job.resolvedTitle?.trim());
 
@@ -466,6 +401,74 @@ export async function executeClaimedJob(
       tags = explicitTags.length > 0 ? explicitTags : undefined;
       await appendLog("seo", "INFO", "Using pre-resolved job caption and metadata");
     } else {
+      // Load cached trend snapshot and refresh IG trends only when SEO generation actually runs.
+      let trendReport: TrendReport | null = null;
+      if (job.platform === "instagram" || job.platform === "youtube") {
+        const [latestSnapshot] = await db
+          .select()
+          .from(trendSnapshots)
+          .where(
+            and(
+              eq(trendSnapshots.workspaceId, workspace.id),
+              eq(trendSnapshots.platform, job.platform)
+            )
+          )
+          .orderBy(desc(trendSnapshots.fetchedAt))
+          .limit(1);
+
+        const now = new Date();
+        const hasFreshSnapshot = Boolean(latestSnapshot && latestSnapshot.expiresAt > now);
+        if (hasFreshSnapshot && latestSnapshot) {
+          trendReport = toTrendReport(latestSnapshot);
+        } else if (
+          job.platform === "instagram" &&
+          !workspace.dryRun &&
+          publishCredentials.igUserId &&
+          publishCredentials.accessToken
+        ) {
+          const assetSeeds = parseCsvTags(asset.tagsCsv).slice(0, 3);
+          const seedTags = assetSeeds.length > 0 ? assetSeeds : ["reels", "trending", "viral"];
+          try {
+            const freshReport = await refreshLiveIgTrends({
+              igUserId: publishCredentials.igUserId,
+              accessToken: publishCredentials.accessToken,
+              seedTags,
+              apiVersion: publishCredentials.graphApiVersion,
+              fetchImpl,
+            });
+            trendReport = freshReport;
+            await db.insert(trendSnapshots).values({
+              workspaceId: workspace.id,
+              platform: "instagram",
+              seedTagsJson: seedTags,
+              rankedTagsJson: freshReport.rankedTags,
+              samplePostsAnalyzed: freshReport.samplePostsAnalyzed,
+              fetchedAt: now,
+              expiresAt: new Date(now.getTime() + SIX_HOURS_MS),
+            });
+            await appendLog("seo", "INFO", "Refreshed live Instagram trend snapshot", {
+              samplePostsAnalyzed: freshReport.samplePostsAnalyzed,
+              rankedTagCount: freshReport.rankedTags.length,
+            });
+          } catch (err) {
+            if (isFatalTrendError(err)) {
+              throw err;
+            }
+            const rawMsg = err instanceof Error ? err.message : String(err);
+            await appendLog(
+              "seo",
+              "WARN",
+              `Instagram trend refresh failed (${redactSecrets(rawMsg, knownSecrets)}); falling back to cached snapshot`
+            );
+            if (latestSnapshot) {
+              trendReport = toTrendReport(latestSnapshot);
+            }
+          }
+        } else if (latestSnapshot) {
+          trendReport = toTrendReport(latestSnapshot);
+        }
+      }
+
       const aiConfig = workspace.dryRun
         ? null
         : await resolveOptionalAiConfig(db, vault, workspace.id, fetchImpl, knownSecrets);
@@ -519,13 +522,22 @@ export async function executeClaimedJob(
           message: "R2 configuration is required to publish R2-backed media assets",
         });
       }
+      knownSecrets.push(deps.r2Config.accessKeyId, deps.r2Config.secretAccessKey);
       const r2 = createR2Client(deps.r2Config);
+      let bytesSize = asset.bytesSize ?? 0;
+      if (!bytesSize) {
+        const meta = await r2.headObject(asset.sourceKey);
+        if (meta) {
+          bytesSize = meta.bytesSize;
+        }
+      }
       const presignedGetUrl = await r2.presignGetUrl(asset.sourceKey, 3600);
+      knownSecrets.push(presignedGetUrl);
       const publicHttpsUrl = r2.getPublicUrl(asset.sourceKey) ?? presignedGetUrl;
       media = {
         filename: asset.filename,
         mimeType: asset.mimeType || "video/mp4",
-        bytesSize: asset.bytesSize ?? 0,
+        bytesSize,
         publicHttpsUrl,
         getBody: async () => {
           const dir = await ensureTempDir();
@@ -540,25 +552,44 @@ export async function executeClaimedJob(
         },
       };
     } else {
-      const [driveConn] = await db
+      const driveConns = await db
         .select()
         .from(platformConnections)
         .where(
           and(
             eq(platformConnections.workspaceId, workspace.id),
-            eq(platformConnections.platform, "gdrive"),
-            eq(platformConnections.status, "CONNECTED")
+            eq(platformConnections.platform, "gdrive")
           )
-        )
-        .limit(1);
+        );
+      const driveConn = driveConns.find((c) => c.status === "CONNECTED");
       if (!driveConn) {
+        const pausedDrive = driveConns.find((c) => c.status === "NEEDS_ACTION");
+        if (pausedDrive) {
+          const pauseReason = `Google Drive connection ${pausedDrive.id} is NEEDS_ACTION; skipping publish`;
+          await appendLog("download", "WARN", pauseReason);
+          await db
+            .update(publishJobs)
+            .set({
+              status: "NEEDS_ACTION",
+              lockedBy: null,
+              lockedAt: null,
+              resolvedCaption,
+              resolvedTitle,
+              resolvedTags,
+              lastErrorCode: "DRIVE_CONNECTION_PAUSED",
+              lastErrorMessage: pauseReason,
+            })
+            .where(eq(publishJobs.id, job.id));
+          return;
+        }
         throw new PlatformApiError({
           status: 404,
           message: `No connected Google Drive source found for workspace ${workspace.id}`,
         });
       }
       authFailureConnection = driveConn;
-      let driveAccessToken: string | undefined;
+      let destPath: string;
+      let bytesWritten: number;
       try {
         const driveCreds = await ensureFreshConnectionCredentials(
           db,
@@ -567,14 +598,22 @@ export async function executeClaimedJob(
           oauthEnv,
           fetchImpl
         );
-        driveAccessToken = driveCreds.accessToken;
-        if (!driveAccessToken) {
+        if (!driveCreds.accessToken) {
           throw new PlatformApiError({
             status: 401,
             message: "Google Drive credentials missing accessToken",
           });
         }
-        knownSecrets.push(driveAccessToken);
+        knownSecrets.push(driveCreds.accessToken);
+        const downloadUrl = buildDriveMediaDownloadUrl(asset.sourceKey);
+        const dir = await ensureTempDir();
+        destPath = path.join(dir, sanitizeFilename(asset.filename));
+        bytesWritten = await downloadToTempFile(
+          downloadUrl,
+          { Authorization: `Bearer ${driveCreds.accessToken}` },
+          destPath,
+          fetchImpl
+        );
       } catch (driveErr) {
         if (classifyPublishError(driveErr).kind === "PAUSE_NEEDS_ACTION") {
           throw driveErr;
@@ -583,15 +622,6 @@ export async function executeClaimedJob(
         throw driveErr;
       }
       authFailureConnection = connection;
-      const downloadUrl = buildDriveMediaDownloadUrl(asset.sourceKey);
-      const dir = await ensureTempDir();
-      const destPath = path.join(dir, sanitizeFilename(asset.filename));
-      const bytesWritten = await downloadToTempFile(
-        downloadUrl,
-        { Authorization: `Bearer ${driveAccessToken}` },
-        destPath,
-        fetchImpl
-      );
       await appendLog("download", "INFO", "Downloaded media asset from Google Drive", {
         bytesSize: bytesWritten,
       });
@@ -665,7 +695,8 @@ export async function executeClaimedJob(
       })
       .where(eq(publishJobs.id, job.id));
   } catch (err) {
-    const classified = classifyPublishError(err, nextAttempt);
+    const retryTier = Math.max(0, persistedAttempts - 1);
+    const classified = classifyPublishError(err, retryTier);
     const rawMsg = err instanceof Error ? err.message : String(err);
     const safeMessage = redactSecrets(rawMsg, knownSecrets).slice(0, 1000);
 
@@ -673,7 +704,7 @@ export async function executeClaimedJob(
       errorCode: classified.errorCode,
       kind: classified.kind,
       actionHint: classified.actionHint,
-      attempt: nextAttempt,
+      attempt: persistedAttempts,
     });
 
     const logWebhookWarn = (msg: string): Promise<void> => appendLog("publish", "WARN", msg);
@@ -694,46 +725,58 @@ export async function executeClaimedJob(
         })
         .where(eq(publishJobs.id, job.id));
 
+      let transitioned = false;
       if (pausedConn) {
-        await db
+        const updatedRows = await db
           .update(platformConnections)
           .set({
             status: "NEEDS_ACTION",
             lastError: `${classified.errorCode}: ${safeMessage}`,
             updatedAt: new Date(),
           })
-          .where(eq(platformConnections.id, pausedConn.id));
+          .where(
+            and(
+              eq(platformConnections.id, pausedConn.id),
+              eq(platformConnections.status, "CONNECTED")
+            )
+          )
+          .returning({ id: platformConnections.id });
+        transitioned = updatedRows.length > 0;
       }
 
-      await sendWebhookAlert(
-        vault,
-        workspace,
-        {
-          event: "NEEDS_ACTION",
-          workspaceId: job.workspaceId,
-          connectionId: pausedConn?.id ?? job.connectionId,
-          jobId: job.id,
-          platform: job.platform,
-          slotKey: job.slotKey,
-          status: "NEEDS_ACTION",
-          errorCode: classified.errorCode,
-          errorMessage: safeMessage,
-          actionHint: classified.actionHint,
-          attempts: nextAttempt,
-          occurredAt: new Date().toISOString(),
-        },
-        fetchImpl,
-        knownSecrets,
-        logWebhookWarn
-      );
+      if (transitioned) {
+        await sendWebhookAlert(
+          vault,
+          workspace,
+          {
+            event: "NEEDS_ACTION",
+            workspaceId: job.workspaceId,
+            connectionId: pausedConn?.id ?? job.connectionId,
+            jobId: job.id,
+            platform: job.platform,
+            slotKey: job.slotKey,
+            status: "NEEDS_ACTION",
+            errorCode: classified.errorCode,
+            errorMessage: safeMessage,
+            actionHint: classified.actionHint,
+            attempts: persistedAttempts,
+            occurredAt: new Date().toISOString(),
+          },
+          fetchImpl,
+          knownSecrets,
+          logWebhookWarn
+        );
+      }
       return;
     }
 
     if (classified.kind === "RETRY_QUOTA_24H") {
+      // Restore attempts so 24h quota deferrals do not exhaust maxAttempts.
       await db
         .update(publishJobs)
         .set({
           status: "RETRY",
+          attempts: job.attempts,
           nextRunAt: new Date(Date.now() + TWENTY_FOUR_HOURS_MS),
           lockedBy: null,
           lockedAt: null,
@@ -750,8 +793,8 @@ export async function executeClaimedJob(
     if (classified.kind === "RETRY_TRANSIENT") {
       const graceMinutes = rule?.graceMinutes ?? DEFAULT_GRACE_MINUTES;
       const withinGrace = Date.now() - job.scheduledAt.getTime() <= graceMinutes * 60 * 1000;
-      if (nextAttempt < job.maxAttempts && withinGrace) {
-        const delayMinutes = retryBackoffMinutes(nextAttempt);
+      if (persistedAttempts < job.maxAttempts && withinGrace) {
+        const delayMinutes = retryBackoffMinutes(retryTier);
         await db
           .update(publishJobs)
           .set({
@@ -798,7 +841,7 @@ export async function executeClaimedJob(
         errorCode: classified.errorCode,
         errorMessage: safeMessage,
         actionHint: classified.actionHint,
-        attempts: nextAttempt,
+        attempts: persistedAttempts,
         occurredAt: new Date().toISOString(),
       },
       fetchImpl,
@@ -825,6 +868,8 @@ export async function runWorkerTick(
 ): Promise<number> {
   await recoverStaleLocks(db, deps.staleLockMinutes ?? DEFAULT_STALE_LOCK_MINUTES);
   const claimedJobs = await claimNextJobs(db, workerId, deps.batchSize ?? DEFAULT_BATCH_SIZE);
+  // Postgres UPDATE ... RETURNING * does not preserve ORDER BY from the subquery.
+  claimedJobs.sort((a, b) => a.nextRunAt.getTime() - b.nextRunAt.getTime());
   for (const job of claimedJobs) {
     await executeClaimedJob(db, vault, job, deps);
   }

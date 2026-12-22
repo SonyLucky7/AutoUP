@@ -44,7 +44,9 @@ export async function downloadToTempFile(
 
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
-    throw new Error(`Media download failed with HTTP ${response.status}`);
+    throw Object.assign(new Error(`Media download failed with HTTP ${response.status}`), {
+      status: response.status,
+    });
   }
 
   if (!response.body) {

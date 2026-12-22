@@ -456,6 +456,7 @@ describe("downloadToTempFile", () => {
       const msg = (err as Error).message;
       expect(msg).not.toContain(secretHeader);
       expect(msg).toContain("403");
+      expect((err as { status?: number }).status).toBe(403);
       return true;
     });
 
