@@ -43,7 +43,7 @@ export async function GET(
   request: Request,
   context: { params: Promise<{ provider: string }> }
 ): Promise<Response> {
-  // Validate provider, code, and HMAC state cookie BEFORE opening a Postgres connection.
+  // Validate provider, code, and HMAC state cookie BEFORE opening a database connection.
   const clearCookie = clearOAuthStateCookie(getPublicAppUrl());
 
   const { provider } = await context.params;

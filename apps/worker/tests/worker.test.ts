@@ -2,9 +2,9 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { generateKeyPairSync } from "node:crypto";
-import { PGlite } from "@electric-sql/pglite";
+import { createClient, type Client } from "@libsql/client";
 import { eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/pglite";
+import { drizzle } from "drizzle-orm/libsql";
 import { describe, expect, it, vi } from "vitest";
 import { createCryptoVault } from "@autoup/core/crypto";
 import {
@@ -55,19 +55,19 @@ const TEST_MASTER_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456
 
 async function createTestDb(): Promise<{
   db: AutoUpDb;
-  client: PGlite;
+  client: Client;
   close: () => Promise<void>;
 }> {
-  const client = new PGlite();
+  const client = createClient({ url: ":memory:" });
   for (const statement of SCHEMA_DDL_STATEMENTS) {
-    await client.exec(statement);
+    await client.execute(statement);
   }
-  const db = drizzle(client, { schema: coreSchema }) as unknown as AutoUpDb;
+  const db = drizzle(client, { schema: coreSchema }) as AutoUpDb;
   return {
     db,
     client,
     close: async () => {
-      await client.close();
+      client.close();
     },
   };
 }
@@ -1004,22 +1004,36 @@ describe("@autoup/worker", () => {
   });
 
   it("validates required worker env vars and supports --once with 15s default pollMs", () => {
-    expect(() => loadWorkerConfig({}, [])).toThrow("DATABASE_URL is required");
-    expect(() => loadWorkerConfig({ DATABASE_URL: "postgres://localhost/db" }, [])).toThrow(
+    expect(() => loadWorkerConfig({}, [])).toThrow("TURSO_DATABASE_URL (or DATABASE_URL) is required");
+    expect(() => loadWorkerConfig({ TURSO_DATABASE_URL: "file:./autoup.db" }, [])).toThrow(
       "AUTOUP_MASTER_KEY is required"
     );
 
     const cfg = loadWorkerConfig(
       {
-        DATABASE_URL: "postgres://localhost/autoup",
+        TURSO_DATABASE_URL: "libsql://autoup-test.turso.io",
+        TURSO_AUTH_TOKEN: "turso-secret-token",
         AUTOUP_MASTER_KEY: TEST_MASTER_KEY,
       },
       ["--once"]
     );
+    expect(cfg.databaseUrl).toBe("libsql://autoup-test.turso.io");
+    expect(cfg.databaseAuthToken).toBe("turso-secret-token");
     expect(cfg.pollMs).toBe(15_000);
     expect(cfg.once).toBe(true);
     expect(cfg.deps.batchSize).toBe(5);
     expect(cfg.deps.staleLockMinutes).toBe(15);
+
+    const fallbackCfg = loadWorkerConfig(
+      {
+        DATABASE_URL: "file:./fallback.db",
+        AUTOUP_MASTER_KEY: TEST_MASTER_KEY,
+      },
+      []
+    );
+    expect(fallbackCfg.databaseUrl).toBe("file:./fallback.db");
+    expect(fallbackCfg.databaseAuthToken).toBeUndefined();
+    expect(fallbackCfg.once).toBe(false);
   });
 
   it("pauses only Drive on HTTP 401 download error and skips jobs cleanly when Drive is NEEDS_ACTION", async () => {

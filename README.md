@@ -4,7 +4,9 @@
 
 **Open-source, `$0` Google Drive-only social video scheduler and publisher for YouTube Shorts, Instagram Reels, and Facebook Reels.**
 
-`autoup.dev` runs entirely on open-source infrastructure with **zero paywalls, zero SaaS tiers, and no paid object storage required**. Keep 100% of your `.mp4` videos in your own Google Drive (`$0`), run Postgres on Neon/Supabase free tier or Docker, host the web control plane on Cloudflare Workers free tier, and run the publishing worker on any Node.js host, Docker container, or VPS.
+`autoup.dev` runs entirely on open-source infrastructure with **zero paywalls, zero SaaS tiers, zero Docker required locally, and no paid object storage**. Keep 100% of your `.mp4` videos in your own Google Drive (`$0`), use local SQLite (`file:./autoup.db`) or free always-on **Turso (libSQL)** that never pauses or sleeps, host the web control plane on Cloudflare Workers free tier, and run the publishing worker on any Node.js host or VPS.
+
+- **Repository:** [github.com/SonyLucky7/AutoUP](https://github.com/SonyLucky7/AutoUP)
 
 ---
 
@@ -12,9 +14,10 @@
 
 - **MIT License & Zero Paywalls:** Every feature—multi-workspace scheduling, encrypted credential vault, bulk Drive folder import, SEO sanitization, and retry logs—is unlocked out of the box. No billing tables, no Stripe locks.
 - **`$0` Google Drive-Only Media Storage:** No paid Cloudflare R2 bucket or credit card required. Videos live in your own Google Drive folder and are streamed/published directly by the worker.
+- **Always-On `$0` Database (Turso / libSQL):** Runs on a local SQLite file (`file:./autoup.db`) with zero Docker in dev, and deploys to free always-on [Turso](https://turso.tech/) (`5 GB` storage, `500M` reads/mo—never auto-pauses like free Postgres tiers) over native HTTP `fetch` on Cloudflare Workers.
 - **Hybrid Auth (OAuth + BYOK):** Connect via app-level OAuth credentials or workspace-scoped BYOK (Bring Your Own Key) OAuth apps, direct long-lived tokens, or `$0` Google Service Account JSON.
 - **Encrypted Credential Vault:** All OAuth tokens, refresh tokens, Service Account JSON keys, and BYOK secrets are encrypted at rest with `AES-256-GCM` (`AUTOUP_MASTER_KEY`). API and UI responses only return masked DTOs.
-- **Double-Post Prevention:** Postgres `UNIQUE (workspace_id, platform, slot_key)` slot locks and `FOR UPDATE SKIP LOCKED` worker claiming guarantee a slot is never published twice even across concurrent workers.
+- **Double-Post Prevention:** Database `UNIQUE (workspace_id, platform, slot_key)` slot locks and atomic conditional `UPDATE ... RETURNING *` worker claiming guarantee a slot is never published twice even across concurrent workers.
 
 ---
 
@@ -23,7 +26,7 @@
 ```text
 ┌─────────────────────────────┐      ┌─────────────────────────────────────┐
 │   apps/web (@autoup/web)    │      │    apps/worker (@autoup/worker)     │
-│  vinext / Cloudflare Worker │      │  Node.js Daemon (SKIP LOCKED queue) │
+│  vinext / Cloudflare Worker │      │  Node.js Daemon (atomic queue lock) │
 │  Dashboard, Auth, OAuth,    │      │  Google Drive download, SEO/tags,   │
 │  Import & Schedule APIs     │      │  YouTube / IG / FB publishing       │
 └──────────────┬──────────────┘      └──────────────────┬──────────────────┘
@@ -38,47 +41,44 @@
                └──────────────────┬──────────────────┘
                                   ▼
                ┌─────────────────────────────────────┐
-               │         PostgreSQL 16+              │
-               │   (Docker, Neon, or Supabase)       │
+               │        Turso / libSQL (SQLite)      │
+               │  Local file:./autoup.db or Always-On│
+               │       Turso Cloud (HTTP fetch)      │
                └─────────────────────────────────────┘
 ```
 
-- **`apps/web` (`@autoup/web`)**: Next.js App Router application bundled via `vinext` for Cloudflare Workers (`compatibility_date: "2026-12-22"`, `nodejs_compat`). Provides authentication, workspace management, Google Drive folder import, schedule rule configuration, job queue inspection, and hybrid connection management.
-- **`apps/worker` (`@autoup/worker`)**: Long-running Node.js daemon (also supports `--once` for cron-style single ticks). Recovers stale job locks, claims due jobs with `FOR UPDATE SKIP LOCKED`, refreshes OAuth tokens automatically, runs SEO/caption sanitization (enforcing Instagram's `maxHashtags: 5` and lowercase-only rules by default), downloads/streams `.mp4` assets from Google Drive, and publishes to YouTube, Instagram Reels (`video_url` primary with `rupload` fallback), and Facebook Pages.
-- **`packages/core` (`@autoup/core`)**: Shared TypeScript library containing the `AES-256-GCM` crypto vault (`@autoup/core/crypto`), Drizzle schema + DDL bootstrapper (`@autoup/core/db`), slot-aligned scheduler (`@autoup/core/scheduler`), caption/hashtag SEO sanitizer (`@autoup/core/seo`), media readers (`@autoup/core/media` & `@autoup/core/node`), and platform publishing adapters (`@autoup/core/adapters`).
+- **`apps/web` (`@autoup/web`)**: Next.js App Router application bundled via `vinext` for Cloudflare Workers (`compatibility_date: "2026-12-22"`, `nodejs_compat`). Connects to Turso over `@libsql/client`'s Workers-native HTTP transport (`fetch`) with zero TCP sockets.
+- **`apps/worker` (`@autoup/worker`)**: Long-running Node.js daemon (also supports `--once` for cron-style single ticks). Recovers stale job locks, atomically claims due jobs, refreshes OAuth tokens automatically, runs SEO/caption sanitization (enforcing Instagram's `maxHashtags: 5` and lowercase-only rules by default), downloads/streams `.mp4` assets from Google Drive, and publishes to YouTube, Instagram Reels (`video_url` primary with `rupload` fallback), and Facebook Pages.
+- **`packages/core` (`@autoup/core`)**: Shared TypeScript library containing the `AES-256-GCM` crypto vault (`@autoup/core/crypto`), Drizzle SQLite/libSQL schema + DDL bootstrapper (`@autoup/core/db`), slot-aligned scheduler (`@autoup/core/scheduler`), caption/hashtag SEO sanitizer (`@autoup/core/seo`), media readers (`@autoup/core/media` & `@autoup/core/node`), and platform publishing adapters (`@autoup/core/adapters`).
 
 ---
 
-## 5-Minute Local Quickstart
+## 2-Minute Local Quickstart (Zero Docker)
 
 ### Prerequisites
 
 - Node.js 22+ and npm
-- Docker (for local PostgreSQL 16) or a free Postgres URL from Neon / Supabase
 
-### 1. Start PostgreSQL
-
-```bash
-docker compose up -d
-```
-
-### 2. Configure Environment Variables
-
-Copy `.env.example` to `.env`:
+### 1. Clone & Configure Environment Variables
 
 ```bash
+git clone https://github.com/SonyLucky7/AutoUP.git
+cd AutoUP
 cp .env.example .env
 ```
 
-Update `.env` with strong secrets:
+Update `.env` with strong secrets (`file:./autoup.db` works out of the box with no external database needed):
 
 ```dotenv
-DATABASE_URL=postgres://autoup:autoup@localhost:5432/autoup
+TURSO_DATABASE_URL=file:./autoup.db
+TURSO_AUTH_TOKEN=
 AUTOUP_MASTER_KEY=<64-hex-characters-or-32-byte-secret>
 AUTOUP_SESSION_SECRET=<random-64-char-session-secret>
 NEXT_PUBLIC_APP_URL=http://localhost:3000
 NEXT_PUBLIC_SPONSOR_URL=https://github.com/sponsors/SonyLucky7
 ```
+
+*(Note: `DATABASE_URL` is also accepted as a fallback alias for `TURSO_DATABASE_URL`.)*
 
 Generate a 32-byte hex master key in one command:
 
@@ -86,13 +86,13 @@ Generate a 32-byte hex master key in one command:
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-### 3. Install Dependencies & Bootstrap the Database
+### 2. Install Dependencies & Bootstrap the Database
 
 ```bash
 npm install
 ```
 
-Export `DATABASE_URL` in your shell (or load `.env`) and run the idempotent schema bootstrapper:
+Export `TURSO_DATABASE_URL` in your shell (or load `.env`) and run the idempotent schema bootstrapper:
 
 ```bash
 # Bash / zsh
@@ -102,13 +102,13 @@ npm run db:bootstrap
 
 ```powershell
 # PowerShell
-$env:DATABASE_URL="postgres://autoup:autoup@localhost:5432/autoup"
+$env:TURSO_DATABASE_URL="file:./autoup.db"
 npm run db:bootstrap
 ```
 
 `db:bootstrap` applies all 8 tables and queue indexes using `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`, so re-running it is always safe.
 
-### 4. Start the Web App & Worker
+### 3. Start the Web App & Worker
 
 Open two terminals:
 
@@ -128,7 +128,7 @@ Visit `http://localhost:3000`, register your first account, create a workspace, 
 
 ## Hybrid Connection Guides
 
-Every workspace supports either **server-level OAuth env vars** (`GOOGLE_CLIENT_ID` / `META_APP_ID`) or **per-workspace BYOK credentials** stored encrypted inside your Postgres database.
+Every workspace supports either **server-level OAuth env vars** (`GOOGLE_CLIENT_ID` / `META_APP_ID`) or **per-workspace BYOK credentials** stored encrypted inside your Turso/libSQL database.
 
 ### 1. Google Cloud (YouTube Data API v3 + Google Drive API)
 
@@ -167,7 +167,7 @@ Every workspace supports either **server-level OAuth env vars** (`GOOGLE_CLIENT_
      2. Set `META_APP_ID` and `META_APP_SECRET` in `.env`, **or** configure them per-workspace in `/connections` as BYOK OAuth keys.
    - **Option B — Direct BYOK Token:**
      1. Generate a long-lived Page / Instagram Graph API token in Meta Graph API Explorer or System User settings.
-     2. In `/connections`, choose **BYOK Token** for Instagram or Facebook Page, enter your `externalAccountId` (IG User ID or Page ID) and token, and save.
+     2. In `/connections`, choose **BYOK Token** for Instagram or Facebook Page, enter your Instagram User ID or Facebook Page ID and token, and save.
 
 ### 3. Optional BYOK AI SEO (Gemini / OpenAI)
 
@@ -181,15 +181,24 @@ If you want AI-assisted title/description/tag enrichment:
 
 ---
 
-## Deployment Guide (`$0` / Low-Cost Stack)
+## Deployment Guide (`$0` Always-On Stack)
 
-### 1. Free PostgreSQL (Neon or Supabase)
+### 1. Free Always-On Turso Database (Never Sleeps)
 
-1. Provision a free PostgreSQL 16+ database on [Neon](https://neon.tech/) or [Supabase](https://supabase.com/).
+1. Create a free database on [Turso](https://turso.tech/) (`5 GB` storage, `500M` row reads/mo, never auto-pauses):
+
+   ```bash
+   turso db create autoup
+   turso db show autoup --url
+   turso db tokens create autoup
+   ```
+
 2. Bootstrap the schema from your terminal:
 
    ```bash
-   DATABASE_URL="postgres://user:pass@host/db?sslmode=require" npm run db:bootstrap
+   TURSO_DATABASE_URL="libsql://autoup-yourorg.turso.io" \
+   TURSO_AUTH_TOKEN="your-turso-token" \
+   npm run db:bootstrap
    ```
 
 ### 2. Deploy `apps/web` to Cloudflare Workers (`autoup.dev`)
@@ -206,7 +215,8 @@ If you want AI-assisted title/description/tag enrichment:
 
    ```bash
    cd apps/web
-   npx wrangler secret put DATABASE_URL
+   npx wrangler secret put TURSO_DATABASE_URL
+   npx wrangler secret put TURSO_AUTH_TOKEN
    npx wrangler secret put AUTOUP_MASTER_KEY
    npx wrangler secret put AUTOUP_SESSION_SECRET
    # Optional server-wide OAuth defaults:
@@ -224,11 +234,11 @@ If you want AI-assisted title/description/tag enrichment:
 
    *(You can also deploy with `cf deploy` if using the Cloudflare CLI.)*
 
-### 3. Host `apps/worker` (Railway / Render / Fly.io / Docker / VPS)
+### 3. Host `apps/worker` (GitHub Actions Cron / Railway / Fly.io / VPS)
 
-The publishing worker runs as a lightweight Node.js process that polls Postgres and streams `.mp4` files from Google Drive—no public inbound HTTP port is required.
+The publishing worker runs as a lightweight Node.js process that polls Turso and streams `.mp4` files from Google Drive—no public inbound HTTP port is required.
 
-- **Required env vars:** `DATABASE_URL`, `AUTOUP_MASTER_KEY`
+- **Required env vars:** `TURSO_DATABASE_URL`, `AUTOUP_MASTER_KEY` (plus `TURSO_AUTH_TOKEN` for remote Turso databases)
 - **Optional env vars:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `META_APP_ID`, `META_APP_SECRET`, `WORKER_POLL_MS` (default `15000`), `WORKER_BATCH_SIZE` (default `5`), `WORKER_STALE_LOCK_MINUTES` (default `15`), `WORKER_ID`
 - **Start command (continuous daemon):**
 
@@ -236,7 +246,7 @@ The publishing worker runs as a lightweight Node.js process that polls Postgres 
   npm --workspace=@autoup/worker run start
   ```
 
-- **Cron / single-tick mode:**
+- **Cron / single-tick mode (great for `$0` GitHub Actions cron):**
 
   ```bash
   npm --workspace=@autoup/worker run start -- --once

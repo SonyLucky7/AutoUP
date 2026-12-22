@@ -5,7 +5,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "autoup.dev — Open-Source Short-Form Video Scheduler",
   description:
-    "Self-hostable open-source short-form scheduler powered by your own Google Drive, Postgres slot locks, and encrypted OAuth/BYOK credentials.",
+    "Self-hostable open-source short-form scheduler powered by your own Google Drive, always-on Turso / libSQL slot locks, and encrypted OAuth/BYOK credentials.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

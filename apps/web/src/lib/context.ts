@@ -70,15 +70,17 @@ export async function withAppContext<T>(
   };
   const fetchImpl = globalThis.fetch.bind(globalThis);
 
-  return requestDbRunner(env.databaseUrl, (db) =>
-    fn({
-      db,
-      vault,
-      sessionSecret: env.sessionSecret,
-      appUrl: env.appUrl,
-      sponsorUrl: env.sponsorUrl,
-      oauthEnv,
-      fetchImpl,
-    })
+  return requestDbRunner(
+    { url: env.databaseUrl, authToken: env.databaseAuthToken },
+    (db) =>
+      fn({
+        db,
+        vault,
+        sessionSecret: env.sessionSecret,
+        appUrl: env.appUrl,
+        sponsorUrl: env.sponsorUrl,
+        oauthEnv,
+        fetchImpl,
+      })
   );
 }

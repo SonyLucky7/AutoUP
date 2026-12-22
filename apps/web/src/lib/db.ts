@@ -1,25 +1,33 @@
-import { drizzle } from "drizzle-orm/node-postgres";
-import pg from "pg";
+import { drizzle } from "drizzle-orm/libsql";
 import * as schema from "@autoup/core/db";
-import type { AutoUpDb } from "@autoup/core/db";
+import {
+  createLibsqlClient,
+  isLocalLibsqlUrl,
+  type AutoUpDb,
+  type LibsqlConnectionOptions,
+} from "@autoup/core/db";
 
 export type RequestDbRunner = <T>(
-  connectionString: string,
+  options: LibsqlConnectionOptions,
   fn: (db: AutoUpDb) => Promise<T>
 ) => Promise<T>;
 
 export async function withRequestDb<T>(
-  connectionString: string,
+  options: LibsqlConnectionOptions,
   fn: (db: AutoUpDb) => Promise<T>
 ): Promise<T> {
-  const client = new pg.Client({ connectionString });
-  // Prevent unhandled EventEmitter errors if an idle socket drops during external fetches.
-  client.on("error", () => {});
-  await client.connect();
+  const client = createLibsqlClient(options);
   try {
-    const db = drizzle(client, { schema }) as AutoUpDb;
+    if (isLocalLibsqlUrl(options.url)) {
+      await client.execute("PRAGMA foreign_keys = ON");
+    }
+    const db = drizzle(client, { schema });
     return await fn(db);
   } finally {
-    await client.end().catch(() => {});
+    try {
+      await Promise.resolve(client.close());
+    } catch {
+      // Ignore shutdown close errors.
+    }
   }
 }

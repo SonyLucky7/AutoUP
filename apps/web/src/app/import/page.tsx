@@ -427,7 +427,7 @@ export default function ImportPage() {
             </h1>
             <p className="mt-1 text-xs text-zinc-400">
               Scan a Google Drive folder of .mp4 clips, preview sequential slots, validate SEO
-              rules inline, and queue directly to Postgres.
+              rules inline, and queue directly to Turso / libSQL.
             </p>
           </div>
           <div className="font-mono text-[11px] text-zinc-400">

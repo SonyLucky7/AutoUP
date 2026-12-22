@@ -136,11 +136,23 @@ export function maskConnection(row: ConnectionRow): MaskedConnectionDto {
   };
 }
 
-export function getPgErrorCode(err: unknown): string | undefined {
-  if (!isRecord(err)) return undefined;
-  if (typeof err.code === "string") return err.code;
-  if (isRecord(err.cause) && typeof err.cause.code === "string") return err.cause.code;
-  return undefined;
+export function isUniqueConstraintError(err: unknown): boolean {
+  let current: unknown = err;
+  for (let depth = 0; depth < 4 && isRecord(current); depth++) {
+    const code = typeof current.code === "string" ? current.code : undefined;
+    const message = typeof current.message === "string" ? current.message : "";
+    if (code === "23505" || code === "SQLITE_CONSTRAINT_UNIQUE") {
+      return true;
+    }
+    if (/UNIQUE constraint failed/i.test(message)) {
+      return true;
+    }
+    if (code === "SQLITE_CONSTRAINT" && /unique/i.test(message)) {
+      return true;
+    }
+    current = current.cause;
+  }
+  return false;
 }
 
 export function redactText(message: string, secrets: Array<string | undefined>): string {

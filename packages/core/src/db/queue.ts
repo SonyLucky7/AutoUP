@@ -34,12 +34,23 @@ export interface EnqueueBulkResult {
 export type ClaimedJob = PublishJobRow;
 
 function toDate(value: unknown): Date {
-  return value instanceof Date ? value : new Date(String(value));
+  if (value instanceof Date) return value;
+  if (typeof value === "number" || typeof value === "bigint") {
+    return new Date(Number(value));
+  }
+  if (typeof value === "string" && /^-?\d+$/.test(value.trim())) {
+    return new Date(Number(value.trim()));
+  }
+  return new Date(String(value));
 }
 
 function toNullableDate(value: unknown): Date | null {
   if (value === null || value === undefined) return null;
   return toDate(value);
+}
+
+function toNullableString(value: unknown): string | null {
+  return value === null || value === undefined ? null : String(value);
 }
 
 function mapRawPublishJob(row: Record<string, unknown>): ClaimedJob {
@@ -55,36 +66,15 @@ function mapRawPublishJob(row: Record<string, unknown>): ClaimedJob {
     attempts: Number(row.attempts),
     maxAttempts: Number(row.max_attempts),
     nextRunAt: toDate(row.next_run_at),
-    lockedBy: row.locked_by === null || row.locked_by === undefined ? null : String(row.locked_by),
+    lockedBy: toNullableString(row.locked_by),
     lockedAt: toNullableDate(row.locked_at),
-    resolvedCaption:
-      row.resolved_caption === null || row.resolved_caption === undefined
-        ? null
-        : String(row.resolved_caption),
-    resolvedTitle:
-      row.resolved_title === null || row.resolved_title === undefined
-        ? null
-        : String(row.resolved_title),
-    resolvedTags:
-      row.resolved_tags === null || row.resolved_tags === undefined
-        ? null
-        : String(row.resolved_tags),
-    publishedExternalId:
-      row.published_external_id === null || row.published_external_id === undefined
-        ? null
-        : String(row.published_external_id),
-    publishedPermalink:
-      row.published_permalink === null || row.published_permalink === undefined
-        ? null
-        : String(row.published_permalink),
-    lastErrorCode:
-      row.last_error_code === null || row.last_error_code === undefined
-        ? null
-        : String(row.last_error_code),
-    lastErrorMessage:
-      row.last_error_message === null || row.last_error_message === undefined
-        ? null
-        : String(row.last_error_message),
+    resolvedCaption: toNullableString(row.resolved_caption),
+    resolvedTitle: toNullableString(row.resolved_title),
+    resolvedTags: toNullableString(row.resolved_tags),
+    publishedExternalId: toNullableString(row.published_external_id),
+    publishedPermalink: toNullableString(row.published_permalink),
+    lastErrorCode: toNullableString(row.last_error_code),
+    lastErrorMessage: toNullableString(row.last_error_message),
     publishedAt: toNullableDate(row.published_at),
   };
 }
@@ -149,26 +139,30 @@ export async function claimNextJobs(
   if (safeLimit <= 0) {
     return [];
   }
-  const result = await db.execute(sql`
+
+  const nowMs = Date.now();
+  const result = await db.run(sql`
     UPDATE publish_jobs
     SET status = 'RUNNING',
         locked_by = ${workerId},
-        locked_at = NOW()
+        locked_at = ${nowMs}
     WHERE id IN (
       SELECT j.id
       FROM publish_jobs j
       JOIN platform_connections c ON c.id = j.connection_id
       WHERE j.status IN ('QUEUED', 'RETRY')
-        AND j.next_run_at <= NOW()
+        AND j.next_run_at <= ${nowMs}
         AND c.status = 'CONNECTED'
       ORDER BY j.next_run_at ASC
       LIMIT ${safeLimit}
-      FOR UPDATE OF j SKIP LOCKED
     )
+    AND status IN ('QUEUED', 'RETRY')
     RETURNING *
   `);
 
-  return extractRows(result).map(mapRawPublishJob);
+  const claimed = extractRows(result).map(mapRawPublishJob);
+  claimed.sort((a, b) => a.nextRunAt.getTime() - b.nextRunAt.getTime());
+  return claimed;
 }
 
 export async function recoverStaleLocks(
@@ -179,12 +173,14 @@ export async function recoverStaleLocks(
     throw new RangeError("olderThanMinutes must be a positive finite number");
   }
 
-  const result = await db.execute(sql`
+  const nowMs = Date.now();
+  const cutoffMs = nowMs - Math.round(olderThanMinutes * 60_000);
+  const result = await db.run(sql`
     UPDATE publish_jobs
     SET status = CASE WHEN attempts >= max_attempts THEN 'FAILED' ELSE 'RETRY' END,
         locked_by = NULL,
         locked_at = NULL,
-        next_run_at = NOW(),
+        next_run_at = ${nowMs},
         last_error_code = CASE
           WHEN attempts >= max_attempts THEN 'MAX_ATTEMPTS_EXCEEDED'
           ELSE 'STALE_LOCK_RECOVERED'
@@ -195,7 +191,7 @@ export async function recoverStaleLocks(
         END
     WHERE status = 'RUNNING'
       AND locked_at IS NOT NULL
-      AND locked_at < NOW() - (${olderThanMinutes}::double precision * INTERVAL '1 minute')
+      AND locked_at < ${cutoffMs}
     RETURNING id
   `);
 

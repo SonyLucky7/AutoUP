@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { PGlite } from "@electric-sql/pglite";
-import { drizzle } from "drizzle-orm/pglite";
+import { createClient, type Client } from "@libsql/client";
+import { drizzle } from "drizzle-orm/libsql";
 import { eq } from "drizzle-orm";
 import { createCryptoVault, type CryptoVault } from "@autoup/core/crypto";
 import {
@@ -78,25 +78,36 @@ function makeRequest(
   });
 }
 
+const CLEAR_TABLES_SQL = [
+  "DELETE FROM publish_logs",
+  "DELETE FROM publish_jobs",
+  "DELETE FROM media_assets",
+  "DELETE FROM trend_snapshots",
+  "DELETE FROM schedule_rules",
+  "DELETE FROM platform_connections",
+  "DELETE FROM workspaces",
+  "DELETE FROM users",
+] as const;
+
 describe("autoup.dev web API routes", () => {
-  let pgClient: PGlite;
+  let dbClient: Client;
   let db: AutoUpDb;
   let vault: CryptoVault;
   let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 
   beforeAll(async () => {
-    pgClient = new PGlite();
+    dbClient = createClient({ url: ":memory:" });
     for (const stmt of SCHEMA_DDL_STATEMENTS) {
-      await pgClient.exec(stmt);
+      await dbClient.execute(stmt);
     }
-    db = drizzle(pgClient, { schema });
+    db = drizzle(dbClient, { schema });
     vault = createCryptoVault(TEST_MASTER_KEY);
     fetchMock = vi.fn<typeof fetch>();
   });
 
   afterAll(async () => {
     setAppContextForTests(null);
-    await pgClient.close();
+    dbClient.close();
   });
 
   beforeEach(async () => {
@@ -115,9 +126,9 @@ describe("autoup.dev web API routes", () => {
       },
       fetchImpl: fetchMock,
     });
-    await pgClient.exec(
-      "TRUNCATE TABLE publish_logs, publish_jobs, media_assets, trend_snapshots, schedule_rules, platform_connections, workspaces, users RESTART IDENTITY CASCADE"
-    );
+    for (const stmt of CLEAR_TABLES_SQL) {
+      await dbClient.execute(stmt);
+    }
   });
 
   async function registerUser(email: string, password = "strongpassword123", name = "Creator") {
@@ -1546,17 +1557,19 @@ describe("autoup.dev web API routes", () => {
     expect(stillNeedsAction.lastError).toBe("Reauth required");
   });
 
-  it("rejects unauthenticated requests and invalid OAuth callbacks before opening a Postgres connection", async () => {
+  it("rejects unauthenticated requests and invalid OAuth callbacks before opening a database connection", async () => {
     const dbRunnerSpy = vi.fn(async () => {
       throw new Error("DB runner must not be called for invalid HMAC cookies or state");
     });
 
     const prevSessionSecret = process.env.AUTOUP_SESSION_SECRET;
     const prevMasterKey = process.env.AUTOUP_MASTER_KEY;
+    const prevTursoUrl = process.env.TURSO_DATABASE_URL;
     const prevDbUrl = process.env.DATABASE_URL;
     process.env.AUTOUP_SESSION_SECRET = TEST_SESSION_SECRET;
     process.env.AUTOUP_MASTER_KEY = TEST_MASTER_KEY;
-    process.env.DATABASE_URL = "postgres://unused:unused@127.0.0.1:1/unused";
+    process.env.TURSO_DATABASE_URL = "libsql://unused.turso.io";
+    delete process.env.DATABASE_URL;
 
     setAppContextForTests(null);
     setRequestDbRunnerForTests(dbRunnerSpy);
@@ -1585,6 +1598,8 @@ describe("autoup.dev web API routes", () => {
       else process.env.AUTOUP_SESSION_SECRET = prevSessionSecret;
       if (prevMasterKey === undefined) delete process.env.AUTOUP_MASTER_KEY;
       else process.env.AUTOUP_MASTER_KEY = prevMasterKey;
+      if (prevTursoUrl === undefined) delete process.env.TURSO_DATABASE_URL;
+      else process.env.TURSO_DATABASE_URL = prevTursoUrl;
       if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
       else process.env.DATABASE_URL = prevDbUrl;
     }

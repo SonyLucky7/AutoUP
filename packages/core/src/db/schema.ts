@@ -1,15 +1,4 @@
-import {
-  bigint,
-  boolean,
-  index,
-  integer,
-  jsonb,
-  pgTable,
-  text,
-  timestamp,
-  uniqueIndex,
-  uuid,
-} from "drizzle-orm/pg-core";
+import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export type PlatformType = "youtube" | "instagram" | "facebook" | "gdrive" | "ai_llm";
 export type PublishPlatform = "youtube" | "instagram" | "facebook";
@@ -40,31 +29,39 @@ export interface RankedTag {
   score: number;
 }
 
-export const users = pgTable("users", {
-  id: uuid("id").defaultRandom().primaryKey(),
+function generateUuid(): string {
+  return globalThis.crypto.randomUUID();
+}
+
+export const users = sqliteTable("users", {
+  id: text("id").primaryKey().$defaultFn(generateUuid),
   email: text("email").notNull().unique(),
   name: text("name").notNull(),
   passwordHash: text("password_hash"),
   avatarUrl: text("avatar_url"),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
 });
 
-export const workspaces = pgTable("workspaces", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  ownerId: uuid("owner_id")
+export const workspaces = sqliteTable("workspaces", {
+  id: text("id").primaryKey().$defaultFn(generateUuid),
+  ownerId: text("owner_id")
     .notNull()
     .references(() => users.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   slug: text("slug").notNull().unique(),
   timezone: text("timezone").notNull().default("Asia/Kolkata"),
-  dryRun: boolean("dry_run").notNull().default(false),
+  dryRun: integer("dry_run", { mode: "boolean" }).notNull().default(false),
   webhookUrlEncrypted: text("webhook_url_encrypted"),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
 });
 
-export const platformConnections = pgTable("platform_connections", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  workspaceId: uuid("workspace_id")
+export const platformConnections = sqliteTable("platform_connections", {
+  id: text("id").primaryKey().$defaultFn(generateUuid),
+  workspaceId: text("workspace_id")
     .notNull()
     .references(() => workspaces.id, { onDelete: "cascade" }),
   platform: text("platform").$type<PlatformType>().notNull(),
@@ -74,44 +71,46 @@ export const platformConnections = pgTable("platform_connections", {
   externalAccountId: text("external_account_id").notNull(),
   credentialsEncrypted: text("credentials_encrypted").notNull(),
   byokAppConfigEncrypted: text("byok_app_config_encrypted"),
-  tokenExpiresAt: timestamp("token_expires_at", { withTimezone: true }),
+  tokenExpiresAt: integer("token_expires_at", { mode: "timestamp_ms" }),
   lastError: text("last_error"),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
 });
 
-export const scheduleRules = pgTable("schedule_rules", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  workspaceId: uuid("workspace_id")
+export const scheduleRules = sqliteTable("schedule_rules", {
+  id: text("id").primaryKey().$defaultFn(generateUuid),
+  workspaceId: text("workspace_id")
     .notNull()
     .references(() => workspaces.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
-  slotsJson: jsonb("slots_json")
+  slotsJson: text("slots_json", { mode: "json" })
     .$type<string[]>()
     .notNull()
-    .default(["12:30", "20:30"]),
-  platformsJson: jsonb("platforms_json")
+    .$defaultFn(() => ["12:30", "20:30"]),
+  platformsJson: text("platforms_json", { mode: "json" })
     .$type<PublishPlatform[]>()
     .notNull()
-    .default(["instagram", "youtube", "facebook"]),
+    .$defaultFn(() => ["instagram", "youtube", "facebook"]),
   maxHashtags: integer("max_hashtags").notNull().default(5),
-  lowercaseTagsOnly: boolean("lowercase_tags_only").notNull().default(true),
+  lowercaseTagsOnly: integer("lowercase_tags_only", { mode: "boolean" }).notNull().default(true),
   igKeywordTemplate: text("ig_keyword_template"),
   ytDefaultPlaylistId: text("yt_default_playlist_id"),
-  ytUseNativeSchedule: boolean("yt_use_native_schedule").notNull().default(true),
+  ytUseNativeSchedule: integer("yt_use_native_schedule", { mode: "boolean" }).notNull().default(true),
   graceMinutes: integer("grace_minutes").notNull().default(180),
-  active: boolean("active").notNull().default(true),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
 });
 
-export const mediaAssets = pgTable("media_assets", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  workspaceId: uuid("workspace_id")
+export const mediaAssets = sqliteTable("media_assets", {
+  id: text("id").primaryKey().$defaultFn(generateUuid),
+  workspaceId: text("workspace_id")
     .notNull()
     .references(() => workspaces.id, { onDelete: "cascade" }),
   sourceType: text("source_type").$type<MediaSourceType>().notNull(),
   sourceKey: text("source_key").notNull(),
   filename: text("filename").notNull(),
   sortOrder: integer("sort_order").notNull().default(0),
-  bytesSize: bigint("bytes_size", { mode: "number" }),
+  bytesSize: integer("bytes_size"),
   mimeType: text("mime_type").default("video/mp4"),
   title: text("title"),
   description: text("description"),
@@ -119,31 +118,33 @@ export const mediaAssets = pgTable("media_assets", {
   featuredSubjects: text("featured_subjects"),
   category: text("category"),
   status: text("status").$type<MediaAssetStatus>().notNull().default("READY"),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
 });
 
-export const publishJobs = pgTable(
+export const publishJobs = sqliteTable(
   "publish_jobs",
   {
-    id: uuid("id").defaultRandom().primaryKey(),
-    workspaceId: uuid("workspace_id")
+    id: text("id").primaryKey().$defaultFn(generateUuid),
+    workspaceId: text("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
-    assetId: uuid("asset_id")
+    assetId: text("asset_id")
       .notNull()
       .references(() => mediaAssets.id, { onDelete: "cascade" }),
-    connectionId: uuid("connection_id")
+    connectionId: text("connection_id")
       .notNull()
       .references(() => platformConnections.id, { onDelete: "cascade" }),
     platform: text("platform").$type<PublishPlatform>().notNull(),
     slotKey: text("slot_key").notNull(),
-    scheduledAt: timestamp("scheduled_at", { withTimezone: true }).notNull(),
+    scheduledAt: integer("scheduled_at", { mode: "timestamp_ms" }).notNull(),
     status: text("status").$type<PublishJobStatus>().notNull().default("QUEUED"),
     attempts: integer("attempts").notNull().default(0),
     maxAttempts: integer("max_attempts").notNull().default(3),
-    nextRunAt: timestamp("next_run_at", { withTimezone: true }).notNull(),
+    nextRunAt: integer("next_run_at", { mode: "timestamp_ms" }).notNull(),
     lockedBy: text("locked_by"),
-    lockedAt: timestamp("locked_at", { withTimezone: true }),
+    lockedAt: integer("locked_at", { mode: "timestamp_ms" }),
     resolvedCaption: text("resolved_caption"),
     resolvedTitle: text("resolved_title"),
     resolvedTags: text("resolved_tags"),
@@ -151,7 +152,7 @@ export const publishJobs = pgTable(
     publishedPermalink: text("published_permalink"),
     lastErrorCode: text("last_error_code"),
     lastErrorMessage: text("last_error_message"),
-    publishedAt: timestamp("published_at", { withTimezone: true }),
+    publishedAt: integer("published_at", { mode: "timestamp_ms" }),
   },
   (table) => [
     uniqueIndex("publish_jobs_slot_lock_idx").on(
@@ -163,29 +164,33 @@ export const publishJobs = pgTable(
   ]
 );
 
-export const publishLogs = pgTable("publish_logs", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  jobId: uuid("job_id")
+export const publishLogs = sqliteTable("publish_logs", {
+  id: text("id").primaryKey().$defaultFn(generateUuid),
+  jobId: text("job_id")
     .notNull()
     .references(() => publishJobs.id, { onDelete: "cascade" }),
   level: text("level").$type<PublishLogLevel>().notNull(),
   step: text("step").$type<PublishLogStep>().notNull(),
   message: text("message").notNull(),
-  metaJson: jsonb("meta_json").$type<Record<string, unknown>>(),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  metaJson: text("meta_json", { mode: "json" }).$type<Record<string, unknown>>(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
 });
 
-export const trendSnapshots = pgTable("trend_snapshots", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  workspaceId: uuid("workspace_id")
+export const trendSnapshots = sqliteTable("trend_snapshots", {
+  id: text("id").primaryKey().$defaultFn(generateUuid),
+  workspaceId: text("workspace_id")
     .notNull()
     .references(() => workspaces.id, { onDelete: "cascade" }),
   platform: text("platform").$type<TrendPlatform>().notNull(),
-  seedTagsJson: jsonb("seed_tags_json").$type<string[]>().notNull(),
-  rankedTagsJson: jsonb("ranked_tags_json").$type<RankedTag[]>().notNull(),
+  seedTagsJson: text("seed_tags_json", { mode: "json" }).$type<string[]>().notNull(),
+  rankedTagsJson: text("ranked_tags_json", { mode: "json" }).$type<RankedTag[]>().notNull(),
   samplePostsAnalyzed: integer("sample_posts_analyzed").notNull().default(0),
-  fetchedAt: timestamp("fetched_at", { withTimezone: true }).defaultNow().notNull(),
-  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
 });
 
 export type UserRow = typeof users.$inferSelect;
@@ -198,27 +203,28 @@ export type PublishLogRow = typeof publishLogs.$inferSelect;
 export type TrendSnapshotRow = typeof trendSnapshots.$inferSelect;
 
 export const SCHEMA_DDL_STATEMENTS: string[] = [
+  `PRAGMA foreign_keys = ON`,
   `CREATE TABLE IF NOT EXISTS users (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id TEXT PRIMARY KEY,
     email TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
     password_hash TEXT,
     avatar_url TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('now') * 1000 AS INTEGER))
   )`,
   `CREATE TABLE IF NOT EXISTS workspaces (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    owner_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     slug TEXT NOT NULL UNIQUE,
     timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
-    dry_run BOOLEAN NOT NULL DEFAULT FALSE,
+    dry_run INTEGER NOT NULL DEFAULT 0,
     webhook_url_encrypted TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('now') * 1000 AS INTEGER))
   )`,
   `CREATE TABLE IF NOT EXISTS platform_connections (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     platform TEXT NOT NULL,
     auth_mode TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'CONNECTED',
@@ -226,32 +232,32 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
     external_account_id TEXT NOT NULL,
     credentials_encrypted TEXT NOT NULL,
     byok_app_config_encrypted TEXT,
-    token_expires_at TIMESTAMPTZ,
+    token_expires_at INTEGER,
     last_error TEXT,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('now') * 1000 AS INTEGER))
   )`,
   `CREATE TABLE IF NOT EXISTS schedule_rules (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
-    slots_json JSONB NOT NULL DEFAULT '["12:30","20:30"]'::jsonb,
-    platforms_json JSONB NOT NULL DEFAULT '["instagram","youtube","facebook"]'::jsonb,
+    slots_json TEXT NOT NULL DEFAULT '["12:30","20:30"]',
+    platforms_json TEXT NOT NULL DEFAULT '["instagram","youtube","facebook"]',
     max_hashtags INTEGER NOT NULL DEFAULT 5,
-    lowercase_tags_only BOOLEAN NOT NULL DEFAULT TRUE,
+    lowercase_tags_only INTEGER NOT NULL DEFAULT 1,
     ig_keyword_template TEXT,
     yt_default_playlist_id TEXT,
-    yt_use_native_schedule BOOLEAN NOT NULL DEFAULT TRUE,
+    yt_use_native_schedule INTEGER NOT NULL DEFAULT 1,
     grace_minutes INTEGER NOT NULL DEFAULT 180,
-    active BOOLEAN NOT NULL DEFAULT TRUE
+    active INTEGER NOT NULL DEFAULT 1
   )`,
   `CREATE TABLE IF NOT EXISTS media_assets (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     source_type TEXT NOT NULL,
     source_key TEXT NOT NULL,
     filename TEXT NOT NULL,
     sort_order INTEGER NOT NULL DEFAULT 0,
-    bytes_size BIGINT,
+    bytes_size INTEGER,
     mime_type TEXT DEFAULT 'video/mp4',
     title TEXT,
     description TEXT,
@@ -259,22 +265,22 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
     featured_subjects TEXT,
     category TEXT,
     status TEXT NOT NULL DEFAULT 'READY',
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('now') * 1000 AS INTEGER))
   )`,
   `CREATE TABLE IF NOT EXISTS publish_jobs (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-    asset_id UUID NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE,
-    connection_id UUID NOT NULL REFERENCES platform_connections(id) ON DELETE CASCADE,
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    asset_id TEXT NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE,
+    connection_id TEXT NOT NULL REFERENCES platform_connections(id) ON DELETE CASCADE,
     platform TEXT NOT NULL,
     slot_key TEXT NOT NULL,
-    scheduled_at TIMESTAMPTZ NOT NULL,
+    scheduled_at INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'QUEUED',
     attempts INTEGER NOT NULL DEFAULT 0,
     max_attempts INTEGER NOT NULL DEFAULT 3,
-    next_run_at TIMESTAMPTZ NOT NULL,
+    next_run_at INTEGER NOT NULL,
     locked_by TEXT,
-    locked_at TIMESTAMPTZ,
+    locked_at INTEGER,
     resolved_caption TEXT,
     resolved_title TEXT,
     resolved_tags TEXT,
@@ -282,29 +288,29 @@ export const SCHEMA_DDL_STATEMENTS: string[] = [
     published_permalink TEXT,
     last_error_code TEXT,
     last_error_message TEXT,
-    published_at TIMESTAMPTZ
+    published_at INTEGER
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS publish_jobs_slot_lock_idx
     ON publish_jobs (workspace_id, platform, slot_key)`,
   `CREATE INDEX IF NOT EXISTS publish_jobs_due_idx
     ON publish_jobs (status, next_run_at)`,
   `CREATE TABLE IF NOT EXISTS publish_logs (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    job_id UUID NOT NULL REFERENCES publish_jobs(id) ON DELETE CASCADE,
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES publish_jobs(id) ON DELETE CASCADE,
     level TEXT NOT NULL,
     step TEXT NOT NULL,
     message TEXT NOT NULL,
-    meta_json JSONB,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    meta_json TEXT,
+    created_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('now') * 1000 AS INTEGER))
   )`,
   `CREATE TABLE IF NOT EXISTS trend_snapshots (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     platform TEXT NOT NULL,
-    seed_tags_json JSONB NOT NULL,
-    ranked_tags_json JSONB NOT NULL,
+    seed_tags_json TEXT NOT NULL,
+    ranked_tags_json TEXT NOT NULL,
     sample_posts_analyzed INTEGER NOT NULL DEFAULT 0,
-    fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    expires_at TIMESTAMPTZ NOT NULL
+    fetched_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('now') * 1000 AS INTEGER)),
+    expires_at INTEGER NOT NULL
   )`,
 ];

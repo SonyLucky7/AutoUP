@@ -1,8 +1,9 @@
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { sql } from "drizzle-orm";
 import { createCryptoVault } from "@autoup/core/crypto";
-import { createPostgresDb } from "@autoup/core/db";
+import { createLibsqlDb, isLocalLibsqlUrl } from "@autoup/core/db";
 import type { R2Config } from "@autoup/core/media";
 import type { OAuthEnv } from "./oauth.js";
 import { runWorkerTick, type WorkerDeps } from "./runner.js";
@@ -16,6 +17,7 @@ const DEFAULT_STALE_LOCK_MINUTES = 15;
 
 export interface WorkerRuntimeConfig {
   databaseUrl: string;
+  databaseAuthToken?: string;
   masterKey: string;
   workerId: string;
   pollMs: number;
@@ -56,10 +58,11 @@ export function loadWorkerConfig(
   env: NodeJS.ProcessEnv = process.env,
   argv: string[] = process.argv.slice(2)
 ): WorkerRuntimeConfig {
-  const databaseUrl = env.DATABASE_URL?.trim();
+  const databaseUrl = (env.TURSO_DATABASE_URL ?? env.DATABASE_URL)?.trim();
   if (!databaseUrl) {
-    throw new Error("DATABASE_URL is required");
+    throw new Error("TURSO_DATABASE_URL (or DATABASE_URL) is required");
   }
+  const databaseAuthToken = env.TURSO_AUTH_TOKEN?.trim() || undefined;
   const masterKey = env.AUTOUP_MASTER_KEY?.trim();
   if (!masterKey) {
     throw new Error("AUTOUP_MASTER_KEY is required");
@@ -74,6 +77,7 @@ export function loadWorkerConfig(
 
   return {
     databaseUrl,
+    databaseAuthToken,
     masterKey,
     workerId: env.WORKER_ID?.trim() || `worker-${os.hostname()}-${process.pid}`,
     pollMs: parsePositiveInt(env.WORKER_POLL_MS, DEFAULT_POLL_MS, "WORKER_POLL_MS"),
@@ -108,24 +112,35 @@ function waitForIntervalOrSignal(ms: number, signal: AbortSignal): Promise<void>
   });
 }
 
-async function closeDbPool(db: unknown): Promise<void> {
-  const client = (db as { $client?: { end?: () => Promise<void> } }).$client;
-  if (typeof client?.end === "function") {
-    await client.end().catch(() => undefined);
+async function closeDbClient(db: unknown): Promise<void> {
+  const client = (db as { $client?: { close?: () => void | Promise<void> } }).$client;
+  if (typeof client?.close === "function") {
+    try {
+      await Promise.resolve(client.close());
+    } catch {
+      // Ignore shutdown close errors.
+    }
   }
 }
 
 async function main(): Promise<void> {
   const config = loadWorkerConfig();
-  const db = createPostgresDb(config.databaseUrl);
+  const db = createLibsqlDb({
+    url: config.databaseUrl,
+    authToken: config.databaseAuthToken,
+  });
   const vault = createCryptoVault(config.masterKey);
+
+  if (isLocalLibsqlUrl(config.databaseUrl)) {
+    await db.run(sql`PRAGMA foreign_keys = ON`);
+  }
 
   if (config.once) {
     try {
       const processed = await runWorkerTick(db, vault, config.workerId, config.deps);
       console.log(`[worker] ${config.workerId} completed single tick (${processed} job(s) processed)`);
     } finally {
-      await closeDbPool(db);
+      await closeDbClient(db);
     }
     return;
   }
@@ -157,7 +172,7 @@ async function main(): Promise<void> {
   } finally {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
-    await closeDbPool(db);
+    await closeDbClient(db);
     console.log(`[worker] ${config.workerId} stopped`);
   }
 }

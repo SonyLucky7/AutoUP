@@ -10,7 +10,7 @@ import type {
 import { validateHashtags } from "@autoup/core/seo";
 
 export const YOUTUBE_TITLE_LIMIT = 100;
-export const GITHUB_REPO_URL = "https://github.com/SonyLucky7/autoup";
+export const GITHUB_REPO_URL = "https://github.com/SonyLucky7/AutoUP";
 
 export const COMMON_TIMEZONES = [
   "Asia/Kolkata",

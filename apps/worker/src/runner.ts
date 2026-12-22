@@ -868,7 +868,7 @@ export async function runWorkerTick(
 ): Promise<number> {
   await recoverStaleLocks(db, deps.staleLockMinutes ?? DEFAULT_STALE_LOCK_MINUTES);
   const claimedJobs = await claimNextJobs(db, workerId, deps.batchSize ?? DEFAULT_BATCH_SIZE);
-  // Postgres UPDATE ... RETURNING * does not preserve ORDER BY from the subquery.
+  // SQLite/libSQL UPDATE ... RETURNING * does not guarantee ORDER BY from the subquery.
   claimedJobs.sort((a, b) => a.nextRunAt.getTime() - b.nextRunAt.getTime());
   for (const job of claimedJobs) {
     await executeClaimedJob(db, vault, job, deps);

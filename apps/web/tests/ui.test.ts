@@ -95,9 +95,10 @@ describe("LandingView", () => {
     expect(html).toContain("MIT");
     expect(html).toContain("$0");
     expect(html).toContain("Google Drive");
-    expect(html).toContain("git clone");
-    expect(html).toContain("docker compose up -d");
+    expect(html).toContain("git clone https://github.com/SonyLucky7/AutoUP.git");
+    expect(html).toContain("npm run db:bootstrap");
     expect(html).toContain("npm run dev");
+    expect(html).not.toContain("docker compose");
     expect(html).toContain('href="/dashboard"');
     expect(html).toContain('href="/login"');
     expect(html).toContain("Sponsor autoup.dev");

@@ -6,7 +6,7 @@ import { withAppContext } from "@/lib/context";
 import {
   asNonEmptyString,
   DEFAULT_SCHEDULE_RULES,
-  getPgErrorCode,
+  isUniqueConstraintError,
   isValidEmail,
   maskWorkspace,
   MAX_PASSWORD_LENGTH,
@@ -62,7 +62,7 @@ export async function POST(request: Request): Promise<Response> {
         });
       createdUser = inserted;
     } catch (err) {
-      if (getPgErrorCode(err) === "23505") {
+      if (isUniqueConstraintError(err)) {
         return Response.json({ error: "Email is already registered" }, { status: 409 });
       }
       throw err;

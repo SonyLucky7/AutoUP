@@ -184,8 +184,8 @@ export async function requireAuthUser(
 }
 
 /**
- * Verifies the HMAC session cookie BEFORE acquiring a Postgres connection so
- * unauthenticated probes never open a TCP socket.
+ * Verifies the HMAC session cookie BEFORE acquiring a database connection so
+ * unauthenticated probes never hit Turso/libSQL.
  */
 export async function withAuthContext(
   request: Request,

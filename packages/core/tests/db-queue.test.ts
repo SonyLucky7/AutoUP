@@ -17,7 +17,7 @@ import {
   recoverStaleLocks,
 } from "../src/db/queue.js";
 
-describe("Postgres Job Queue & Slot Lock", () => {
+describe("Turso / libSQL Job Queue & Slot Lock", () => {
   it("prevents duplicate slot_key inserts per workspace+platform", async () => {
     const { db, close } = await createTestDb();
     try {
@@ -161,7 +161,7 @@ describe("Postgres Job Queue & Slot Lock", () => {
     }
   });
 
-  it("claims distinct due jobs with FOR UPDATE SKIP LOCKED across concurrent workers and recovers stale locks", async () => {
+  it("claims distinct due jobs atomically across concurrent workers and recovers stale locks", async () => {
     const { db, close } = await createTestDb();
     try {
       const [u] = await db.insert(users).values({ email: "w@autoup.dev", name: "W" }).returning();

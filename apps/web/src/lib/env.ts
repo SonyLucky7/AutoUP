@@ -1,5 +1,6 @@
 export interface ServerEnv {
   databaseUrl: string;
+  databaseAuthToken?: string;
   masterKey: string;
   sessionSecret: string;
   appUrl: string;
@@ -18,12 +19,13 @@ function optionalEnv(value: string | undefined): string | undefined {
 }
 
 export function getServerEnv(): ServerEnv {
-  const databaseUrl = optionalEnv(process.env.DATABASE_URL);
+  const databaseUrl = optionalEnv(process.env.TURSO_DATABASE_URL) ?? optionalEnv(process.env.DATABASE_URL);
+  const databaseAuthToken = optionalEnv(process.env.TURSO_AUTH_TOKEN);
   const masterKey = optionalEnv(process.env.AUTOUP_MASTER_KEY);
   const sessionSecret = optionalEnv(process.env.AUTOUP_SESSION_SECRET);
 
   if (!databaseUrl) {
-    throw new Error("DATABASE_URL environment variable is required");
+    throw new Error("TURSO_DATABASE_URL (or DATABASE_URL) environment variable is required");
   }
   if (!masterKey) {
     throw new Error("AUTOUP_MASTER_KEY environment variable is required");
@@ -34,6 +36,7 @@ export function getServerEnv(): ServerEnv {
 
   return {
     databaseUrl,
+    databaseAuthToken,
     masterKey,
     sessionSecret,
     appUrl: optionalEnv(process.env.NEXT_PUBLIC_APP_URL) ?? "http://localhost:3000",

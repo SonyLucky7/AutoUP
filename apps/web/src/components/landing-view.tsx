@@ -30,16 +30,16 @@ const WORKFLOW_STEPS = [
     index: "03",
     title: "Hands-Free Cloud Worker",
     description:
-      "Postgres UNIQUE slot locks and FOR UPDATE SKIP LOCKED dispatch each reel reliably with encrypted tokens, dry-run simulation, and full step logs.",
+      "Turso / libSQL UNIQUE slot locks and atomic job claiming dispatch each reel reliably with encrypted tokens, dry-run simulation, and full step logs.",
     icon: Clock,
   },
 ] as const;
 
 const QUICKSTART_LINES = [
   `git clone ${GITHUB_REPO_URL}.git`,
-  "cd autoup",
+  "cd AutoUP",
   "cp .env.example .env",
-  "docker compose up -d",
+  "npm install && npm run db:bootstrap",
   "npm run dev",
 ];
 
@@ -95,8 +95,8 @@ export function LandingView({ sponsorUrl }: { sponsorUrl?: string | null }) {
 
           <p className="mt-5 max-w-2xl text-sm leading-6 text-zinc-400 sm:text-base">
             Schedule Instagram Reels, YouTube Shorts, and Facebook Page videos straight from a
-            Drive folder. Built on Postgres slot locks, AES-256-GCM credential encryption, hybrid
-            OAuth + BYOK keys, and zero lock-in.
+            Drive folder. Built on always-on Turso / libSQL slot locks, AES-256-GCM credential
+            encryption, hybrid OAuth + BYOK keys, and zero lock-in.
           </p>
 
           <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -198,7 +198,8 @@ export function LandingView({ sponsorUrl }: { sponsorUrl?: string | null }) {
                 </h2>
                 <p className="mt-3 text-sm leading-6 text-zinc-400">
                   Deploy the web console on Cloudflare Workers or Node and point the background
-                  worker at any Postgres instance. Zero proprietary SaaS dependencies.
+                  worker at local SQLite or free always-on Turso. Zero Docker, zero sleeping
+                  databases, and zero proprietary SaaS dependencies.
                 </p>
               </div>
 
