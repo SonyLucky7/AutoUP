@@ -37,8 +37,7 @@ export function getServerEnv(): ServerEnv {
     masterKey,
     sessionSecret,
     appUrl: optionalEnv(process.env.NEXT_PUBLIC_APP_URL) ?? "http://localhost:3000",
-    sponsorUrl:
-      optionalEnv(process.env.NEXT_PUBLIC_SPONSOR_URL) ?? "https://github.com/sponsors/SonyLucky7",
+    sponsorUrl: optionalEnv(process.env.NEXT_PUBLIC_SPONSOR_URL) ?? "",
     googleClientId: optionalEnv(process.env.GOOGLE_CLIENT_ID),
     googleClientSecret: optionalEnv(process.env.GOOGLE_CLIENT_SECRET),
     metaAppId: optionalEnv(process.env.META_APP_ID),
