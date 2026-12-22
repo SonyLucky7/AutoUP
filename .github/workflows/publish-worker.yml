@@ -1,0 +1,61 @@
+name: AutoUP Cloud Worker ($0 Cron)
+
+on:
+  schedule:
+    # Runs every 15 minutes to publish due scheduled videos from Google Drive
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: autoup-publish-worker
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish-tick:
+    name: Process Due Publish Jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check required secrets
+        id: check
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          AUTOUP_MASTER_KEY: ${{ secrets.AUTOUP_MASTER_KEY }}
+        run: |
+          if [ -z "$TURSO_DATABASE_URL" ] || [ -z "$AUTOUP_MASTER_KEY" ]; then
+            echo "Skipping worker tick: configure TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, and AUTOUP_MASTER_KEY in Settings -> Secrets and variables -> Actions."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        if: steps.check.outputs.ready == 'true'
+        run: npm ci
+
+      - name: Run single worker publish tick
+        if: steps.check.outputs.ready == 'true'
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          AUTOUP_MASTER_KEY: ${{ secrets.AUTOUP_MASTER_KEY }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          META_APP_ID: ${{ secrets.META_APP_ID }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          WORKER_ID: gha-${{ github.run_id }}
+        run: npm --workspace=@autoup/worker run start -- --once

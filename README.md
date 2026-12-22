@@ -1,55 +1,89 @@
-# autoup.dev
+<p align="center">
+  <img src="docs/assets/hero-banner.svg" alt="autoup.dev — Open-source $0/mo short-form video scheduler" width="100%" />
+</p>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-zinc.svg)](LICENSE)
+<p align="center">
+  <a href="https://github.com/SonyLucky7/AutoUP/actions/workflows/ci.yml">
+    <img src="https://github.com/SonyLucky7/AutoUP/actions/workflows/ci.yml/badge.svg" alt="CI Status" />
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-zinc.svg" alt="License: MIT" />
+  </a>
+  <a href="https://app.autoupdev.workers.dev">
+    <img src="https://img.shields.io/badge/Live_App-app.autoupdev.workers.dev-10b981.svg" alt="Live Demo" />
+  </a>
+  <img src="https://img.shields.io/badge/Database-Turso_libSQL-27272a.svg" alt="Turso libSQL" />
+  <img src="https://img.shields.io/badge/Storage-Google_Drive_$0-27272a.svg" alt="Google Drive $0 Storage" />
+</p>
 
-**Open-source, `$0` Google Drive-only social video scheduler and publisher for YouTube Shorts, Instagram Reels, and Facebook Reels.**
+<p align="center">
+  <strong>Open-source, $0/month short-form video scheduler & auto-publisher for YouTube Shorts, Instagram Reels, and Facebook Reels.</strong><br/>
+  Powered by your own Google Drive, Cloudflare Workers, always-on Turso (libSQL), and GitHub Actions — zero paywalls, zero SaaS lock-in, zero S3 fees.
+</p>
 
-`autoup.dev` runs entirely on open-source infrastructure with **zero paywalls, zero SaaS tiers, zero Docker required locally, and no paid object storage**. Keep 100% of your `.mp4` videos in your own Google Drive (`$0`), use local SQLite (`file:./autoup.db`) or free always-on **Turso (libSQL)** that never pauses or sleeps, host the web control plane on Cloudflare Workers free tier, and run the publishing worker on any Node.js host or VPS.
-
-- **Repository:** [github.com/SonyLucky7/AutoUP](https://github.com/SonyLucky7/AutoUP)
+<p align="center">
+  <a href="https://app.autoupdev.workers.dev"><strong>Try Live App</strong></a> ·
+  <a href="#2-minute-local-quickstart-zero-docker"><strong>Self-Host in 2 Min</strong></a> ·
+  <a href="#0-forever-cloud-stack"><strong>$0 Cloud Deploy</strong></a> ·
+  <a href="CONTRIBUTING.md"><strong>Contribute</strong></a>
+</p>
 
 ---
 
-## Core Principles
+## Why `autoup.dev`?
 
-- **MIT License & Zero Paywalls:** Every feature—multi-workspace scheduling, encrypted credential vault, bulk Drive folder import, SEO sanitization, and retry logs—is unlocked out of the box. No billing tables, no Stripe locks.
-- **`$0` Google Drive-Only Media Storage:** No paid Cloudflare R2 bucket or credit card required. Videos live in your own Google Drive folder and are streamed/published directly by the worker.
-- **Always-On `$0` Database (Turso / libSQL):** Runs on a local SQLite file (`file:./autoup.db`) with zero Docker in dev, and deploys to free always-on [Turso](https://turso.tech/) (`5 GB` storage, `500M` reads/mo—never auto-pauses like free Postgres tiers) over native HTTP `fetch` on Cloudflare Workers.
-- **Hybrid Auth (OAuth + BYOK):** Connect via app-level OAuth credentials or workspace-scoped BYOK (Bring Your Own Key) OAuth apps, direct long-lived tokens, or `$0` Google Service Account JSON.
-- **Encrypted Credential Vault:** All OAuth tokens, refresh tokens, Service Account JSON keys, and BYOK secrets are encrypted at rest with `AES-256-GCM` (`AUTOUP_MASTER_KEY`). API and UI responses only return masked DTOs.
-- **Double-Post Prevention:** Database `UNIQUE (workspace_id, platform, slot_key)` slot locks and atomic conditional `UPDATE ... RETURNING *` worker claiming guarantee a slot is never published twice even across concurrent workers.
+| Feature | **`autoup.dev` (AutoUP)** | Paid SaaS Schedulers (Buffer, Hootsuite, Later) |
+| :--- | :--- | :--- |
+| **Monthly Cost** | **$0 / month** (MIT open source) | $30 – $99+ / month |
+| **Video Storage** | **Your own Google Drive ($0)** | Paid storage / upload size caps |
+| **Channels & Workspaces** | **Unlimited** | Charged per channel / workspace |
+| **API Quota & Privacy** | **BYOK-First (100% private quota, AES-256-GCM encrypted)** | Shared SaaS tokens & vendor lock-in |
+| **Instagram & YouTube SEO** | **Built-in Viral SEO + exact lowercase hashtag validator** | Basic caption box or paid add-on |
+| **Database** | **Local SQLite or Free Always-On Turso (never sleeps)** | Proprietary closed cloud |
+| **Double-Post Protection** | **DB `UNIQUE` slot locks + atomic worker claiming** | Black-box queue |
+
+---
+
+## Key Features
+
+- **BYOK-First Guided Setup Wizard (`/connections`):** Step-by-step in-app guides with 1-click copyable OAuth Redirect URIs, `.json` Service Account key upload with automatic `client_email` extraction, and copyable Meta Graph API scopes — so every user keeps their own private API quota.
+- **$0 Google Drive Bulk Importer (`/import`):** Naturally sorts `.mp4` batches from any Drive folder (`001`, `002`, ..., `300`), maps sequential timezone slots (e.g. `12:30` & `20:30`), previews captions/titles inline, and commits atomically without duplicates.
+- **Viral SEO & Strict Platform Validators:** Deterministic `$0` SEO generator (plus optional BYOK Gemini/OpenAI enrichment) with live Instagram `5/5` lowercase hashtag enforcement and `100`-character YouTube Shorts title validation.
+- **Resilient Publishing Worker (`apps/worker`):**
+  - Atomic conditional `UPDATE ... RETURNING *` claiming + stale lock recovery so concurrent workers never double-post.
+  - Automatic OAuth token refresh for Google & Meta.
+  - Instagram Reels `video_url` primary upload with automatic Meta `rupload` resumable fallback.
+  - Automatic `NEEDS_ACTION` circuit-breaker on Meta security checkpoints (`5258005`) and invalid tokens so queues pause safely and alert your webhook instead of burning retries.
+  - Workspace **Dry-Run Mode** to test schedules end-to-end safely before flipping live.
+- **Built-in `$0` Cloud Cron (`.github/workflows/publish-worker.yml`):** Fork the repo, add 3 GitHub Secrets, and GitHub Actions automatically dispatches due videos every 15 minutes with zero VPS cost.
 
 ---
 
 ## Architecture Overview
 
 ```text
-┌─────────────────────────────┐      ┌─────────────────────────────────────┐
-│   apps/web (@autoup/web)    │      │    apps/worker (@autoup/worker)     │
-│  vinext / Cloudflare Worker │      │  Node.js Daemon (atomic queue lock) │
-│  Dashboard, Auth, OAuth,    │      │  Google Drive download, SEO/tags,   │
-│  Import & Schedule APIs     │      │  YouTube / IG / FB publishing       │
-└──────────────┬──────────────┘      └──────────────────┬──────────────────┘
-               │                                        │
-               └──────────────────┬─────────────────────┘
-                                  ▼
-               ┌─────────────────────────────────────┐
-               │   packages/core (@autoup/core)      │
-               │  AES-256-GCM Vault, Drizzle Schema, │
-               │  Queue & Slot Locks, SEO Sanitizer, │
-               │  Drive Adapter, Platform Adapters   │
-               └──────────────────┬──────────────────┘
-                                  ▼
-               ┌─────────────────────────────────────┐
-               │        Turso / libSQL (SQLite)      │
-               │  Local file:./autoup.db or Always-On│
-               │       Turso Cloud (HTTP fetch)      │
-               └─────────────────────────────────────┘
+┌─────────────────────────────┐      ┌────────────────────────────────────────┐
+│   apps/web (@autoup/web)    │      │      apps/worker (@autoup/worker)      │
+│  Next.js / vinext on        │      │  GitHub Actions Cron ($0) or Node VPS  │
+│  Cloudflare Workers ($0)    │      │  Streams .mp4 from Google Drive, runs  │
+│  Guided BYOK UI, Bulk Drive │      │  Viral SEO, publishes YT / IG / FB     │
+│  Importer, Queue & Logs     │      │                                        │
+└──────────────┬──────────────┘      └───────────────────┬────────────────────┘
+               │ (HTTP fetch)                            │ (libSQL)
+               └───────────────────┬─────────────────────┘
+                                   ▼
+                ┌──────────────────────────────────────┐
+                │   packages/core (@autoup/core)       │
+                │  AES-256-GCM Vault · Drizzle Schema  │
+                │  Slot Locks · SEO · Drive & Adapters │
+                └──────────────────┬───────────────────┘
+                                   ▼
+                ┌──────────────────────────────────────┐
+                │        Turso / libSQL (SQLite)       │
+                │  Local file:./autoup.db (dev) or     │
+                │  Free Always-On Turso Cloud (prod)   │
+                └──────────────────────────────────────┘
 ```
-
-- **`apps/web` (`@autoup/web`)**: Next.js App Router application bundled via `vinext` for Cloudflare Workers (`compatibility_date: "2026-12-22"`, `nodejs_compat`). Connects to Turso over `@libsql/client`'s Workers-native HTTP transport (`fetch`) with zero TCP sockets.
-- **`apps/worker` (`@autoup/worker`)**: Long-running Node.js daemon (also supports `--once` for cron-style single ticks). Recovers stale job locks, atomically claims due jobs, refreshes OAuth tokens automatically, runs SEO/caption sanitization (enforcing Instagram's `maxHashtags: 5` and lowercase-only rules by default), downloads/streams `.mp4` assets from Google Drive, and publishes to YouTube, Instagram Reels (`video_url` primary with `rupload` fallback), and Facebook Pages.
-- **`packages/core` (`@autoup/core`)**: Shared TypeScript library containing the `AES-256-GCM` crypto vault (`@autoup/core/crypto`), Drizzle SQLite/libSQL schema + DDL bootstrapper (`@autoup/core/db`), slot-aligned scheduler (`@autoup/core/scheduler`), caption/hashtag SEO sanitizer (`@autoup/core/seo`), media readers (`@autoup/core/media` & `@autoup/core/node`), and platform publishing adapters (`@autoup/core/adapters`).
 
 ---
 
@@ -57,9 +91,9 @@
 
 ### Prerequisites
 
-- Node.js 22+ and npm
+- **Node.js 22+** and **npm** (no Docker, no local Postgres, no S3 emulator required)
 
-### 1. Clone & Configure Environment Variables
+### 1. Clone & Configure `.env`
 
 ```bash
 git clone https://github.com/SonyLucky7/AutoUP.git
@@ -67,34 +101,19 @@ cd AutoUP
 cp .env.example .env
 ```
 
-Update `.env` with strong secrets (`file:./autoup.db` works out of the box with no external database needed):
-
-```dotenv
-TURSO_DATABASE_URL=file:./autoup.db
-TURSO_AUTH_TOKEN=
-AUTOUP_MASTER_KEY=<64-hex-characters-or-32-byte-secret>
-AUTOUP_SESSION_SECRET=<random-64-char-session-secret>
-NEXT_PUBLIC_APP_URL=http://localhost:3000
-NEXT_PUBLIC_SPONSOR_URL=https://github.com/sponsors/SonyLucky7
-```
-
-*(Note: `DATABASE_URL` is also accepted as a fallback alias for `TURSO_DATABASE_URL`.)*
-
-Generate a 32-byte hex master key in one command:
+Generate a 32-byte hex `AUTOUP_MASTER_KEY` and `AUTOUP_SESSION_SECRET`:
 
 ```bash
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-### 2. Install Dependencies & Bootstrap the Database
+`.env` uses local SQLite (`TURSO_DATABASE_URL=file:./autoup.db`) out of the box.
+
+### 2. Install Dependencies & Bootstrap the Schema
 
 ```bash
 npm install
-```
 
-Export `TURSO_DATABASE_URL` in your shell (or load `.env`) and run the idempotent schema bootstrapper:
-
-```bash
 # Bash / zsh
 set -a && source .env && set +a
 npm run db:bootstrap
@@ -106,157 +125,79 @@ $env:TURSO_DATABASE_URL="file:./autoup.db"
 npm run db:bootstrap
 ```
 
-`db:bootstrap` applies all 8 tables and queue indexes using `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`, so re-running it is always safe.
+`db:bootstrap` creates all 8 tables and slot-lock indexes idempotently (`CREATE TABLE IF NOT EXISTS`).
 
-### 3. Start the Web App & Worker
-
-Open two terminals:
+### 3. Run the Web Console & Worker
 
 ```bash
-# Terminal 1: Web UI & API (http://localhost:3000)
+# Terminal 1: Web UI & APIs (http://localhost:3000)
 npm run dev
 ```
 
 ```bash
-# Terminal 2: Publishing Worker Daemon
+# Terminal 2: Background Publishing Worker
 npm run dev:worker
 ```
 
-Visit `http://localhost:3000`, register your first account, create a workspace, and connect your Google Drive and social accounts in `/connections`.
+Visit `http://localhost:3000`, create an account, and follow the built-in 3-step BYOK wizard in `/connections`.
 
 ---
 
-## Hybrid Connection Guides
+## `$0` Forever Cloud Stack
 
-Every workspace supports either **server-level OAuth env vars** (`GOOGLE_CLIENT_ID` / `META_APP_ID`) or **per-workspace BYOK credentials** stored encrypted inside your Turso/libSQL database.
+### 1. Always-On Free Database — [Turso](https://turso.tech/)
+Free tier includes `5 GB` storage and `500M` row reads/month and **never pauses/sleeps**:
 
-### 1. Google Cloud (YouTube Data API v3 + Google Drive API)
-
-1. Open [Google Cloud Console](https://console.cloud.google.com/) and create (or select) a project.
-2. Enable **YouTube Data API v3** and **Google Drive API**.
-3. Configure the **OAuth consent screen** (External or Internal) and add the scopes:
-   - `https://www.googleapis.com/auth/youtube.upload`
-   - `https://www.googleapis.com/auth/drive.readonly`
-4. Choose how you want to connect:
-   - **Option A — OAuth Client ID & Secret (YouTube + Google Drive):**
-     1. Create an **OAuth 2.0 Client ID** (Web application).
-     2. Add the authorized redirect URI:
-        - Local: `http://localhost:3000/api/oauth/google/callback`
-        - Production: `https://your-domain.example/api/oauth/google/callback`
-     3. Either set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`, **or** save them directly per-workspace in `/connections` as BYOK OAuth keys, then click **Connect**.
-   - **Option B — `$0` Google Service Account JSON (Google Drive source only):**
-     1. In Google Cloud Console, go to **IAM & Admin → Service Accounts** and create a service account.
-     2. Create and download a **JSON key**.
-     3. Share your Google Drive `.mp4` folder with the service account's `client_email` (`Viewer` access).
-     4. In `/connections`, paste the Service Account JSON under **Google Drive (`service_account`)**—it is encrypted with `AES-256-GCM` before storage.
-
-### 2. Meta for Developers (Instagram Reels + Facebook Pages)
-
-1. Open [Meta for Developers](https://developers.facebook.com/) and create a **Business** app.
-2. Request/enable the permissions required for Reels & Page publishing:
-   - `instagram_basic`
-   - `instagram_content_publish`
-   - `pages_show_list`
-   - `pages_read_engagement`
-   - `pages_manage_posts`
-3. Choose how you want to connect:
-   - **Option A — Meta OAuth App:**
-     1. Add **Facebook Login for Business** and set the Valid OAuth Redirect URI:
-        - Local: `http://localhost:3000/api/oauth/meta/callback`
-        - Production: `https://your-domain.example/api/oauth/meta/callback`
-     2. Set `META_APP_ID` and `META_APP_SECRET` in `.env`, **or** configure them per-workspace in `/connections` as BYOK OAuth keys.
-   - **Option B — Direct BYOK Token:**
-     1. Generate a long-lived Page / Instagram Graph API token in Meta Graph API Explorer or System User settings.
-     2. In `/connections`, choose **BYOK Token** for Instagram or Facebook Page, enter your Instagram User ID or Facebook Page ID and token, and save.
-
-### 3. Optional BYOK AI SEO (Gemini / OpenAI)
-
-Out of the box, `autoup.dev` runs deterministic title/caption/hashtag SEO templates (`$0`, zero external LLM calls) and enforces per-workspace rules (`maxHashtags: 5`, `lowercaseTagsOnly: true` for Instagram).
-
-If you want AI-assisted title/description/tag enrichment:
-
-1. In `/connections`, add an **AI LLM (`ai_llm`)** BYOK connection.
-2. Provide your **Gemini** or **OpenAI** API key (encrypted at rest via `AES-256-GCM`).
-3. The worker automatically uses your key during the `seo` step and falls back cleanly to deterministic templates if omitted or unavailable.
-
----
-
-## Deployment Guide (`$0` Always-On Stack)
-
-### 1. Free Always-On Turso Database (Never Sleeps)
-
-1. Create a free database on [Turso](https://turso.tech/) (`5 GB` storage, `500M` row reads/mo, never auto-pauses):
+1. Sign in with GitHub at [app.turso.tech](https://app.turso.tech/) and create a database (e.g. `autoup`).
+2. Create a Read & Write token and bootstrap the schema:
 
    ```bash
-   turso db create autoup
-   turso db show autoup --url
-   turso db tokens create autoup
-   ```
-
-2. Bootstrap the schema from your terminal:
-
-   ```bash
-   TURSO_DATABASE_URL="libsql://autoup-yourorg.turso.io" \
+   TURSO_DATABASE_URL="libsql://your-db.turso.io" \
    TURSO_AUTH_TOKEN="your-turso-token" \
    npm run db:bootstrap
    ```
 
-### 2. Deploy `apps/web` to Cloudflare Workers (`autoup.dev`)
+### 2. Free Edge Web App — Cloudflare Workers
+`apps/web/cloudflare.config.ts` is pre-configured for `vinext` + `@cloudflare/vite-plugin` (`compatibility_date: "2026-12-22"`, `nodejs_compat`, observability enabled):
 
-`apps/web/wrangler.jsonc` is pre-configured for `vinext` on Cloudflare Workers (`compatibility_date: "2026-12-22"`, `compatibility_flags: ["nodejs_compat"]`, `observability`, `upload_source_maps: true`).
+```bash
+cd apps/web
+npx cf auth login
+npx cf deploy
+```
 
-1. Build the Worker bundle:
+Upload your runtime secrets atomically via `cf workers secrets bulk-edit` (or `npx wrangler secret put --name app`):
+- `TURSO_DATABASE_URL`
+- `TURSO_AUTH_TOKEN`
+- `AUTOUP_MASTER_KEY`
+- `AUTOUP_SESSION_SECRET`
+- `NEXT_PUBLIC_APP_URL` (your deployed `https://...` URL)
+- `NEXT_PUBLIC_SPONSOR_URL` *(optional)*
 
-   ```bash
-   npm --workspace=@autoup/web run build
-   ```
+### 3. Free 24/7 Publishing Worker — GitHub Actions Cron
+This repo includes [`.github/workflows/publish-worker.yml`](.github/workflows/publish-worker.yml) running every 15 minutes (`--once` mode).
 
-2. Set runtime secrets in Cloudflare Workers:
+In your forked repo, go to **Settings → Secrets and variables → Actions** and add:
+- `TURSO_DATABASE_URL`
+- `TURSO_AUTH_TOKEN`
+- `AUTOUP_MASTER_KEY`
 
-   ```bash
-   cd apps/web
-   npx wrangler secret put TURSO_DATABASE_URL
-   npx wrangler secret put TURSO_AUTH_TOKEN
-   npx wrangler secret put AUTOUP_MASTER_KEY
-   npx wrangler secret put AUTOUP_SESSION_SECRET
-   # Optional server-wide OAuth defaults:
-   npx wrangler secret put GOOGLE_CLIENT_ID
-   npx wrangler secret put GOOGLE_CLIENT_SECRET
-   npx wrangler secret put META_APP_ID
-   npx wrangler secret put META_APP_SECRET
-   ```
-
-3. Set non-secret vars (`NEXT_PUBLIC_APP_URL`, optional `NEXT_PUBLIC_SPONSOR_URL`) in `wrangler.jsonc` or Cloudflare Dashboard, then deploy:
-
-   ```bash
-   npx wrangler deploy
-   ```
-
-   *(You can also deploy with `cf deploy` if using the Cloudflare CLI.)*
-
-### 3. Host `apps/worker` (GitHub Actions Cron / Railway / Fly.io / VPS)
-
-The publishing worker runs as a lightweight Node.js process that polls Turso and streams `.mp4` files from Google Drive—no public inbound HTTP port is required.
-
-- **Required env vars:** `TURSO_DATABASE_URL`, `AUTOUP_MASTER_KEY` (plus `TURSO_AUTH_TOKEN` for remote Turso databases)
-- **Optional env vars:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `META_APP_ID`, `META_APP_SECRET`, `WORKER_POLL_MS` (default `15000`), `WORKER_BATCH_SIZE` (default `5`), `WORKER_STALE_LOCK_MINUTES` (default `15`), `WORKER_ID`
-- **Start command (continuous daemon):**
-
-  ```bash
-  npm --workspace=@autoup/worker run start
-  ```
-
-- **Cron / single-tick mode (great for `$0` GitHub Actions cron):**
-
-  ```bash
-  npm --workspace=@autoup/worker run start -- --once
-  ```
+*(Need faster 15-second polling? Run `npm --workspace=@autoup/worker run start` on any Node.js host or VPS.)*
 
 ---
 
-## Verification Commands
+## BYOK Connection Quick Reference
 
-Run the full monorepo test suite, TypeScript checks, and production build:
+Everything is guided step-by-step inside `/connections`, including copyable Redirect URIs and permissions:
+
+1. **Google Drive (`$0` Video Storage — Fastest):** Enable Google Drive API → create a Service Account JSON key → upload the `.json` file in `/connections` → share your `.mp4` Drive folder (`Viewer`) with the service account `client_email`.
+2. **YouTube Shorts (BYOK Google OAuth):** Enable YouTube Data API v3 → create a **Web application** OAuth Client ID with Redirect URI `https://<your-app>/api/oauth/google/callback` → add your Gmail under **OAuth consent screen → Test users** → save keys & authorize in `/connections`.
+3. **Instagram Reels & Facebook Page:** Create a Meta Business app → generate a long-lived Graph token with `instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement` (and `pages_manage_posts` for Facebook) → save your IG User ID / Page ID + token in `/connections` (or connect via BYOK Meta OAuth).
+4. **Optional AI SEO (Gemini / OpenAI):** Deterministic Viral SEO works at `$0` by default; optionally add a free Gemini API key or OpenAI key in `/connections`.
+
+---
+
+## Verification
 
 ```bash
 npm test
@@ -266,14 +207,23 @@ npm run build
 
 ---
 
-## Sponsoring & Supporting `autoup.dev`
+## Roadmap & Contributing
 
-`autoup.dev` is free, MIT-licensed, and built without paywalls. If this project saves you time or hosting cost, you can support ongoing maintenance:
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) to get started.
 
-- **GitHub Sponsors & Custom Funding:** Configured via [`.github/FUNDING.yml`](.github/FUNDING.yml) (`github: [SonyLucky7]`, `https://autoup.dev/#sponsor`).
-- **Optional UI Footer Link:** Controlled by `NEXT_PUBLIC_SPONSOR_URL` in `.env` (leave unset or empty to hide the sponsor link in self-hosted deployments).
+- [x] Google Drive `$0` bulk video importer & natural sorting
+- [x] YouTube Shorts, Instagram Reels (`video_url` + `rupload`), and Facebook Page publishing
+- [x] Always-on Turso (libSQL) + Cloudflare Workers + `$0` GitHub Actions cron worker
+- [x] BYOK-first step-by-step connection wizard with `.json` upload & copyable Redirect URIs
+- [ ] TikTok Content Posting API adapter
+- [ ] LinkedIn & Pinterest video adapters
+- [ ] Discord / Telegram / Slack formatted webhook templates
 
 ---
+
+## Support & Sponsor
+
+If `autoup.dev` saves you monthly scheduler fees, please consider **starring the repository** ⭐ or supporting maintenance via [`.github/FUNDING.yml`](.github/FUNDING.yml).
 
 ## License
 
