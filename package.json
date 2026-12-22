@@ -1,0 +1,17 @@
+{
+  "name": "autoup",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm --workspace=@autoup/web run dev",
+    "dev:worker": "npm --workspace=@autoup/worker run dev",
+    "build": "npm --workspace=@autoup/core run build && npm --workspace=@autoup/worker run build && npm --workspace=@autoup/web run build",
+    "typecheck": "npm --workspace=@autoup/core run typecheck && npm --workspace=@autoup/worker run typecheck && npm --workspace=@autoup/web run typecheck",
+    "test": "npm --workspace=@autoup/core test && npm --workspace=@autoup/worker test && npm --workspace=@autoup/web test"
+  }
+}
