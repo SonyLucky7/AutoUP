@@ -2,6 +2,9 @@ node_modules/
 .next/
 dist/
 .wrangler/
+.cloudflare/
+.vinext/
+next-env.d.ts
 .env
 .env.local
 *.db
