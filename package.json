@@ -12,6 +12,7 @@
     "dev:worker": "npm --workspace=@autoup/worker run dev",
     "build": "npm --workspace=@autoup/core run build && npm --workspace=@autoup/worker run build && npm --workspace=@autoup/web run build",
     "typecheck": "npm --workspace=@autoup/core run typecheck && npm --workspace=@autoup/worker run typecheck && npm --workspace=@autoup/web run typecheck",
-    "test": "npm --workspace=@autoup/core test && npm --workspace=@autoup/worker test && npm --workspace=@autoup/web test"
+    "test": "npm --workspace=@autoup/core test && npm --workspace=@autoup/worker test && npm --workspace=@autoup/web test",
+    "db:bootstrap": "npm --workspace=@autoup/core run db:bootstrap"
   }
 }
