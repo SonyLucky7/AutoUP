@@ -1,6 +1,6 @@
 export default {
   worker: {
-    name: "autoup-web",
+    name: "app",
     entrypoint: "vinext/server/app-router-entry",
     compatibilityDate: "2026-12-22",
     compatibilityFlags: ["nodejs_compat"],
