@@ -1,6 +1,6 @@
 import { createCryptoVault, type CryptoVault } from "@autoup/core/crypto";
 import type { AutoUpDb } from "@autoup/core/db";
-import { getDb } from "./db";
+import { withRequestDb } from "./db";
 import { getServerEnv } from "./env";
 
 export interface OAuthEnv {
@@ -28,26 +28,41 @@ export function setAppContextForTests(ctx: AppContext | null): void {
   testContextOverride = ctx;
 }
 
-export function getAppContext(): AppContext {
+export function getPublicAppUrl(): string {
   if (testContextOverride) {
-    return testContextOverride;
+    return testContextOverride.appUrl;
+  }
+  return process.env.NEXT_PUBLIC_APP_URL?.trim() || "http://localhost:3000";
+}
+
+export async function withAppContext<T>(
+  fn: (ctx: AppContext) => Promise<T>
+): Promise<T> {
+  if (testContextOverride) {
+    return fn(testContextOverride);
   }
 
   const env = getServerEnv();
-  return {
-    db: getDb(env.databaseUrl),
-    vault: createCryptoVault(env.masterKey),
-    sessionSecret: env.sessionSecret,
-    appUrl: env.appUrl,
-    sponsorUrl: env.sponsorUrl,
-    oauthEnv: {
-      googleClientId: env.googleClientId,
-      googleClientSecret: env.googleClientSecret,
-      metaAppId: env.metaAppId,
-      metaAppSecret: env.metaAppSecret,
-      graphApiBaseUrl: env.graphApiBaseUrl,
-      graphApiVersion: env.graphApiVersion,
-    },
-    fetchImpl: globalThis.fetch.bind(globalThis),
+  const vault = createCryptoVault(env.masterKey);
+  const oauthEnv: OAuthEnv = {
+    googleClientId: env.googleClientId,
+    googleClientSecret: env.googleClientSecret,
+    metaAppId: env.metaAppId,
+    metaAppSecret: env.metaAppSecret,
+    graphApiBaseUrl: env.graphApiBaseUrl,
+    graphApiVersion: env.graphApiVersion,
   };
+  const fetchImpl = globalThis.fetch.bind(globalThis);
+
+  return withRequestDb(env.databaseUrl, (db) =>
+    fn({
+      db,
+      vault,
+      sessionSecret: env.sessionSecret,
+      appUrl: env.appUrl,
+      sponsorUrl: env.sponsorUrl,
+      oauthEnv,
+      fetchImpl,
+    })
+  );
 }

@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { platformConnections, type ConnectionRow } from "@autoup/core/db";
 import type { AppContext } from "./context";
 import { asNonEmptyString, isRecord } from "./validation";
@@ -64,6 +64,7 @@ export async function findConnectionForPlatform(
         eq(platformConnections.platform, platform)
       )
     )
+    .orderBy(desc(platformConnections.updatedAt))
     .limit(1);
   return row ?? null;
 }
@@ -92,7 +93,7 @@ export function resolveOAuthAppCredentials(
     if (byokId) {
       return {
         clientId: byokId,
-        clientSecret: byokSecret ?? ctx.oauthEnv.googleClientSecret,
+        clientSecret: byokSecret,
       };
     }
     return {
@@ -107,7 +108,7 @@ export function resolveOAuthAppCredentials(
   if (byokId) {
     return {
       clientId: byokId,
-      clientSecret: byokSecret ?? ctx.oauthEnv.metaAppSecret,
+      clientSecret: byokSecret,
     };
   }
   return {

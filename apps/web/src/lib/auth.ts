@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { signSessionToken, verifySessionToken } from "@autoup/core/crypto";
 import { users, workspaces, type AutoUpDb, type WorkspaceRow } from "@autoup/core/db";
-import { getAppContext, type AppContext } from "./context";
+import type { AppContext } from "./context";
 import { isUuid } from "./validation";
 
 export const SESSION_COOKIE_NAME = "autoup_session";
@@ -156,8 +156,10 @@ export function getSessionUserId(request: Request, ctx: AppContext): string | nu
   return payload?.userId ?? null;
 }
 
-export async function requireAuthUser(request: Request): Promise<AuthUser | null> {
-  const ctx = getAppContext();
+export async function requireAuthUser(
+  request: Request,
+  ctx: AppContext
+): Promise<AuthUser | null> {
   const userId = getSessionUserId(request, ctx);
   if (!userId || !isUuid(userId)) {
     return null;

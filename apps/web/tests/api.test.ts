@@ -149,12 +149,48 @@ describe("autoup.dev web API routes", () => {
 
   it("rejects unauthenticated requests with 401", async () => {
     const fakeWsId = "11111111-1111-4111-8111-111111111111";
+    const fakeJobId = "22222222-2222-4222-8222-222222222222";
     const responses = await Promise.all([
       authMeGet(makeRequest("/api/auth/me")),
       workspacesGet(makeRequest("/api/workspaces")),
+      workspacesPost(
+        makeRequest("/api/workspaces", { method: "POST", body: { name: "Unauth" } })
+      ),
+      workspacePatch(
+        makeRequest(`/api/workspaces/${fakeWsId}`, {
+          method: "PATCH",
+          body: { name: "Unauth" },
+        }),
+        { params: Promise.resolve({ id: fakeWsId }) }
+      ),
       connectionsGet(makeRequest(`/api/connections?workspaceId=${fakeWsId}`)),
+      connectionsPost(
+        makeRequest("/api/connections", {
+          method: "POST",
+          body: { workspaceId: fakeWsId, platform: "instagram", accessToken: "x" },
+        })
+      ),
+      connectionsDelete(
+        makeRequest(`/api/connections?id=${fakeJobId}&workspaceId=${fakeWsId}`, {
+          method: "DELETE",
+        })
+      ),
+      oauthStartGet(
+        makeRequest(`/api/oauth/google/start?workspaceId=${fakeWsId}&platform=youtube`),
+        { params: Promise.resolve({ provider: "google" }) }
+      ),
       rulesGet(makeRequest(`/api/rules?workspaceId=${fakeWsId}`)),
+      rulesPut(
+        makeRequest("/api/rules", {
+          method: "PUT",
+          body: { workspaceId: fakeWsId, maxHashtags: 4 },
+        })
+      ),
       jobsGet(makeRequest(`/api/jobs?workspaceId=${fakeWsId}`)),
+      jobRetryPost(
+        makeRequest(`/api/jobs/${fakeJobId}/retry`, { method: "POST" }),
+        { params: Promise.resolve({ id: fakeJobId }) }
+      ),
       importGdrivePost(
         makeRequest("/api/import/gdrive", {
           method: "POST",
@@ -354,6 +390,105 @@ describe("autoup.dev web API routes", () => {
       })
     );
     expect([403, 404]).toContain(bobRunNow.status);
+
+    // Seed connection + asset + job owned by Alice for cross-tenant mutation checks
+    const aliceConnRes = await connectionsPost(
+      makeRequest("/api/connections", {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: {
+          workspaceId: alice.json.workspace.id,
+          platform: "instagram",
+          accessToken: "alice_tok",
+          igUserId: "alice_ig",
+        },
+      })
+    );
+    const aliceConn = (await aliceConnRes.json()) as { connection: { id: string } };
+    const [aliceAsset] = await db
+      .insert(mediaAssets)
+      .values({
+        workspaceId: alice.json.workspace.id,
+        sourceType: "gdrive",
+        sourceKey: "alice_src",
+        filename: "alice.mp4",
+      })
+      .returning();
+    const [aliceJob] = await db
+      .insert(publishJobs)
+      .values({
+        workspaceId: alice.json.workspace.id,
+        assetId: aliceAsset.id,
+        connectionId: aliceConn.connection.id,
+        platform: "instagram",
+        slotKey: "2027-01-01 12:30",
+        scheduledAt: new Date("2027-01-01T07:00:00Z"),
+        nextRunAt: new Date("2027-01-01T07:00:00Z"),
+        status: "FAILED",
+      })
+      .returning();
+
+    const bobCrossTenant = await Promise.all([
+      connectionsPost(
+        makeRequest("/api/connections", {
+          method: "POST",
+          cookie: bob.cookieHeader,
+          body: {
+            workspaceId: alice.json.workspace.id,
+            platform: "youtube",
+            accessToken: "evil",
+          },
+        })
+      ),
+      connectionsDelete(
+        makeRequest(
+          `/api/connections?id=${aliceConn.connection.id}&workspaceId=${alice.json.workspace.id}`,
+          { method: "DELETE", cookie: bob.cookieHeader }
+        )
+      ),
+      oauthStartGet(
+        makeRequest(
+          `/api/oauth/google/start?workspaceId=${alice.json.workspace.id}&platform=youtube`,
+          { cookie: bob.cookieHeader }
+        ),
+        { params: Promise.resolve({ provider: "google" }) }
+      ),
+      rulesPut(
+        makeRequest("/api/rules", {
+          method: "PUT",
+          cookie: bob.cookieHeader,
+          body: { workspaceId: alice.json.workspace.id, maxHashtags: 1 },
+        })
+      ),
+      importGdrivePost(
+        makeRequest("/api/import/gdrive", {
+          method: "POST",
+          cookie: bob.cookieHeader,
+          body: { workspaceId: alice.json.workspace.id, folderUrlOrId: "folder_1" },
+        })
+      ),
+      importCommitPost(
+        makeRequest("/api/import/commit", {
+          method: "POST",
+          cookie: bob.cookieHeader,
+          body: {
+            workspaceId: alice.json.workspace.id,
+            platforms: ["instagram"],
+            items: [{ sourceKey: "x", filename: "x.mp4", bytesSize: 100 }],
+          },
+        })
+      ),
+      jobRetryPost(
+        makeRequest(`/api/jobs/${aliceJob.id}/retry`, {
+          method: "POST",
+          cookie: bob.cookieHeader,
+        }),
+        { params: Promise.resolve({ id: aliceJob.id }) }
+      ),
+    ]);
+    for (const res of bobCrossTenant) {
+      expect([403, 404]).toContain(res.status);
+    }
   });
 
   it("saves encrypted BYOK connections, returns strictly masked DTOs, upserts cleanly, and soft-disconnects without wiping jobs", async () => {
@@ -1030,5 +1165,351 @@ describe("autoup.dev web API routes", () => {
     const nextRunMs = new Date(runNowJson.job.nextRunAt).getTime();
     expect(nextRunMs).toBeGreaterThanOrEqual(beforeMs - 1000);
     expect(nextRunMs).toBeLessThanOrEqual(Date.now() + 5000);
+  });
+
+  it("guards retry against PUBLISHED/RUNNING jobs and wiped connections, validates empty rules, enforces BYOK isolation, token_uri allowlist, Drive OAuth refresh, Meta short-lived expiry, and atomic import/commit", async () => {
+    const alice = await registerUser("alice@autoup.dev");
+    const workspaceId = alice.json.workspace.id;
+
+    // 1. PUT /api/rules rejects empty update body with 400
+    const emptyRulesRes = await rulesPut(
+      makeRequest("/api/rules", {
+        method: "PUT",
+        cookie: alice.cookieHeader,
+        body: { workspaceId },
+      })
+    );
+    expect(emptyRulesRes.status).toBe(400);
+
+    // 2. Reject non-Google serviceAccount.token_uri (SSRF guard)
+    const evilSaRes = await connectionsPost(
+      makeRequest("/api/connections", {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: {
+          workspaceId,
+          platform: "gdrive",
+          authMode: "service_account",
+          serviceAccount: {
+            client_email: "drive@demo.iam.gserviceaccount.com",
+            private_key: TEST_SA_PRIVATE_KEY,
+            token_uri: "https://evil.example.com/token",
+          },
+        },
+      })
+    );
+    expect(evilSaRes.status).toBe(400);
+
+    // 3. Partial BYOK clientId without clientSecret never falls back to global env secret
+    const partialByokRes = await connectionsPost(
+      makeRequest("/api/connections", {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: {
+          workspaceId,
+          platform: "youtube",
+          clientId: "tenant-only-client-id",
+        },
+      })
+    );
+    expect(partialByokRes.status).toBe(201);
+    const partialStartRes = await oauthStartGet(
+      makeRequest(`/api/oauth/google/start?workspaceId=${workspaceId}&platform=youtube`, {
+        cookie: alice.cookieHeader,
+      }),
+      { params: Promise.resolve({ provider: "google" }) }
+    );
+    expect(partialStartRes.status).toBe(400);
+
+    // 4. Partial BYOK update merges and preserves existing clientSecret
+    await connectionsPost(
+      makeRequest("/api/connections", {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: {
+          workspaceId,
+          platform: "youtube",
+          clientId: "tenant-client-1",
+          clientSecret: "tenant-secret-preserve-me",
+        },
+      })
+    );
+    const mergeRes = await connectionsPost(
+      makeRequest("/api/connections", {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: {
+          workspaceId,
+          platform: "youtube",
+          clientId: "tenant-client-2",
+        },
+      })
+    );
+    expect(mergeRes.status).toBe(200);
+    const [ytRow] = await db
+      .select()
+      .from(platformConnections)
+      .where(eq(platformConnections.workspaceId, workspaceId));
+    const decryptedByok = vault.decryptJson<{ clientId: string; clientSecret: string }>(
+      ytRow.byokAppConfigEncrypted!
+    );
+    expect(decryptedByok.clientId).toBe("tenant-client-2");
+    expect(decryptedByok.clientSecret).toBe("tenant-secret-preserve-me");
+
+    // 5. Meta OAuth callback falls back to ~3600s when short-lived exchange fails
+    const mStartRes = await oauthStartGet(
+      makeRequest(`/api/oauth/meta/start?workspaceId=${workspaceId}&platform=instagram`, {
+        cookie: alice.cookieHeader,
+      }),
+      { params: Promise.resolve({ provider: "meta" }) }
+    );
+    const mState = new URL(mStartRes.headers.get("location")!).searchParams.get("state")!;
+    const mCookie = extractCookieValue(mStartRes.headers.get("set-cookie"), "autoup_oauth_state");
+
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: "meta_short_only" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "exchange_failed" }), { status: 500 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [] }), { status: 200 }));
+
+    const beforeMetaMs = Date.now();
+    const mCbRes = await oauthCallbackGet(
+      makeRequest(`/api/oauth/meta/callback?code=mc&state=${encodeURIComponent(mState)}`, {
+        cookie: `autoup_oauth_state=${mCookie}`,
+      }),
+      { params: Promise.resolve({ provider: "meta" }) }
+    );
+    expect(mCbRes.status).toBe(302);
+    const allAfterMeta = await db
+      .select()
+      .from(platformConnections)
+      .where(eq(platformConnections.workspaceId, workspaceId));
+    const igConn = allAfterMeta.find((c) => c.platform === "instagram")!;
+    const ttlSeconds = (igConn.tokenExpiresAt!.getTime() - beforeMetaMs) / 1000;
+    expect(ttlSeconds).toBeGreaterThan(3500);
+    expect(ttlSeconds).toBeLessThan(3700);
+
+    // 6. Expired Google Drive OAuth token refreshes and persists updated credentials
+    const expiredAt = new Date(Date.now() - 60_000);
+    await db.insert(platformConnections).values({
+      workspaceId,
+      platform: "gdrive",
+      authMode: "oauth",
+      status: "CONNECTED",
+      accountLabel: "My Drive",
+      externalAccountId: "drive-oauth-1",
+      credentialsEncrypted: vault.encryptJson({
+        accessToken: "old_drive_tok",
+        refreshToken: "drive_refresh_tok",
+        tokenExpiresAt: expiredAt.toISOString(),
+      }),
+      tokenExpiresAt: expiredAt,
+    });
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: "fresh_drive_tok_999",
+            refresh_token: "rotated_refresh_tok_888",
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            files: [{ id: "d1", name: "clip_1.mp4", size: "500", mimeType: "video/mp4" }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+      );
+    const gdriveRefreshRes = await importGdrivePost(
+      makeRequest("/api/import/gdrive", {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: { workspaceId, folderUrlOrId: "folder_refresh_1" },
+      })
+    );
+    expect(gdriveRefreshRes.status).toBe(200);
+    const authHeader = new Headers(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][1]?.headers).get(
+      "authorization"
+    );
+    expect(authHeader).toBe("Bearer fresh_drive_tok_999");
+    const connsAfterRefresh = await db
+      .select()
+      .from(platformConnections)
+      .where(eq(platformConnections.workspaceId, workspaceId));
+    const refreshedDrive = connsAfterRefresh.find((c) => c.platform === "gdrive")!;
+    const refreshedCreds = vault.decryptJson<{ accessToken: string; refreshToken: string }>(
+      refreshedDrive.credentialsEncrypted
+    );
+    expect(refreshedCreds.accessToken).toBe("fresh_drive_tok_999");
+    expect(refreshedCreds.refreshToken).toBe("rotated_refresh_tok_888");
+    expect(refreshedDrive.tokenExpiresAt!.getTime()).toBeGreaterThan(Date.now() + 3000 * 1000);
+
+    // 7. POST /api/import/commit avoids explicit-vs-auto self-collision and orphan media_assets
+    // Compute first auto slot matching rule (today/tomorrow) and pass that exact slot explicitly!
+    const { computeSequentialSlots } = await import("@autoup/core/scheduler");
+    const firstOpen = computeSequentialSlots({
+      count: 1,
+      dailyTimes: ["12:30", "20:30"],
+      timeZone: "Asia/Kolkata",
+    })[0];
+
+    const mixedRes = await importCommitPost(
+      makeRequest("/api/import/commit", {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: {
+          workspaceId,
+          platforms: ["instagram"],
+          items: [
+            {
+              sourceKey: "auto_sibling",
+              filename: "auto.mp4",
+              bytesSize: 100,
+            },
+            {
+              sourceKey: "explicit_sibling",
+              filename: "explicit.mp4",
+              bytesSize: 100,
+              slotKey: firstOpen.slotKey,
+              scheduledAt: firstOpen.scheduledAt.toISOString(),
+            },
+          ],
+        },
+      })
+    );
+    expect(mixedRes.status).toBe(201);
+    const mixedJson = (await mixedRes.json()) as {
+      assetsCreated: number;
+      jobsCreated: number;
+      skippedDuplicates: number;
+      jobs: Array<{ slotKey: string }>;
+    };
+    expect(mixedJson.assetsCreated).toBe(2);
+    expect(mixedJson.jobsCreated).toBe(2);
+    expect(mixedJson.skippedDuplicates).toBe(0);
+    expect(new Set(mixedJson.jobs.map((j) => j.slotKey)).size).toBe(2);
+
+    // Duplicate-only commit creates ZERO orphaned media_assets
+    const assetsBeforeDup = await db
+      .select()
+      .from(mediaAssets)
+      .where(eq(mediaAssets.workspaceId, workspaceId));
+    const dupOnlyRes = await importCommitPost(
+      makeRequest("/api/import/commit", {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: {
+          workspaceId,
+          platforms: ["instagram"],
+          items: [
+            {
+              sourceKey: "orphan_candidate",
+              filename: "orphan.mp4",
+              bytesSize: 100,
+              slotKey: firstOpen.slotKey,
+              scheduledAt: firstOpen.scheduledAt.toISOString(),
+            },
+          ],
+        },
+      })
+    );
+    expect(dupOnlyRes.status).toBe(201);
+    const dupOnlyJson = (await dupOnlyRes.json()) as {
+      assetsCreated: number;
+      jobsCreated: number;
+      skippedDuplicates: number;
+    };
+    expect(dupOnlyJson.assetsCreated).toBe(0);
+    expect(dupOnlyJson.jobsCreated).toBe(0);
+    expect(dupOnlyJson.skippedDuplicates).toBe(1);
+    const assetsAfterDup = await db
+      .select()
+      .from(mediaAssets)
+      .where(eq(mediaAssets.workspaceId, workspaceId));
+    expect(assetsAfterDup).toHaveLength(assetsBeforeDup.length);
+
+    // 8. Retry rejects PUBLISHED and RUNNING with 409, and guards wiped-connection reconnect
+    const [targetJob] = await db
+      .select()
+      .from(publishJobs)
+      .where(eq(publishJobs.workspaceId, workspaceId));
+
+    for (const blockedStatus of ["PUBLISHED", "RUNNING"] as const) {
+      await db
+        .update(publishJobs)
+        .set({ status: blockedStatus })
+        .where(eq(publishJobs.id, targetJob.id));
+      const blockedRes = await jobRetryPost(
+        makeRequest(`/api/jobs/${targetJob.id}/retry`, {
+          method: "POST",
+          cookie: alice.cookieHeader,
+        }),
+        { params: Promise.resolve({ id: targetJob.id }) }
+      );
+      expect(blockedRes.status).toBe(409);
+    }
+
+    // Soft-disconnected empty-credential connection stays DISCONNECTED on reconnect: true
+    await db
+      .update(platformConnections)
+      .set({ status: "DISCONNECTED", credentialsEncrypted: "" })
+      .where(eq(platformConnections.id, igConn.id));
+    await db
+      .update(publishJobs)
+      .set({ status: "NEEDS_ACTION" })
+      .where(eq(publishJobs.id, targetJob.id));
+
+    const wipedRetryRes = await jobRetryPost(
+      makeRequest(`/api/jobs/${targetJob.id}/retry`, {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: { reconnect: true },
+      }),
+      { params: Promise.resolve({ id: targetJob.id }) }
+    );
+    expect(wipedRetryRes.status).toBe(200);
+    const [stillDisconnected] = await db
+      .select()
+      .from(platformConnections)
+      .where(eq(platformConnections.id, igConn.id));
+    expect(stillDisconnected.status).toBe("DISCONNECTED");
+
+    // NEEDS_ACTION connection with non-empty credentials reconnects cleanly
+    await db
+      .update(platformConnections)
+      .set({
+        status: "NEEDS_ACTION",
+        credentialsEncrypted: vault.encryptJson({ accessToken: "valid_again" }),
+        lastError: "Token check needed",
+      })
+      .where(eq(platformConnections.id, igConn.id));
+    await db
+      .update(publishJobs)
+      .set({ status: "NEEDS_ACTION" })
+      .where(eq(publishJobs.id, targetJob.id));
+
+    const reconnectRes = await jobRetryPost(
+      makeRequest(`/api/jobs/${targetJob.id}/retry`, {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: { reconnect: true },
+      }),
+      { params: Promise.resolve({ id: targetJob.id }) }
+    );
+    expect(reconnectRes.status).toBe(200);
+    const [reconnected] = await db
+      .select()
+      .from(platformConnections)
+      .where(eq(platformConnections.id, igConn.id));
+    expect(reconnected.status).toBe("CONNECTED");
+    expect(reconnected.lastError).toBeNull();
   });
 });
