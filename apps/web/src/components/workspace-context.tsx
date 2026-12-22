@@ -51,9 +51,7 @@ export function useWorkspaceSession(): WorkspaceSessionState {
   const [user, setUser] = useState<UserDto | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceDto[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
-  const [sponsorUrl, setSponsorUrl] = useState<string>(
-    () => process.env.NEXT_PUBLIC_SPONSOR_URL?.trim() ?? ""
-  );
+  const [sponsorUrl, setSponsorUrl] = useState<string>("");
 
   const loadSession = useCallback(async () => {
     setLoading(true);

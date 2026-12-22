@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AlertCircle, CheckCircle2, FolderSearch, ListPlus, Sparkles } from "lucide-react";
 import type { PublishPlatform } from "@autoup/core/db";
 import { NavShell } from "@/components/nav-shell";
@@ -10,7 +10,9 @@ import {
   evaluateCaptionStatus,
   formatBytes,
   formatSlotDate,
+  isAbortError,
   parseApiError,
+  parseImportCommitResponse,
   PUBLISH_PLATFORM_OPTIONS,
   withWorkspaceParam,
   type ConnectionDto,
@@ -53,21 +55,38 @@ export default function ImportPage() {
   const [activeEditPlatform, setActiveEditPlatform] = useState<PublishPlatform>("instagram");
   const [error, setError] = useState<string | null>(null);
   const [commitSummary, setCommitSummary] = useState<ImportCommitResponse | null>(null);
+  const activeWorkspaceIdRef = useRef<string | null>(null);
+  const metaAbortRef = useRef<AbortController | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
 
-  const loadMeta = useCallback(async (workspaceId: string) => {
+  activeWorkspaceIdRef.current = session.activeWorkspaceId;
+
+  const loadMeta = useCallback(async (workspaceId: string, signal: AbortSignal) => {
     try {
       const [rulesRes, connsRes] = await Promise.all([
         fetch(`/api/rules?workspaceId=${encodeURIComponent(workspaceId)}`, {
           credentials: "same-origin",
+          signal,
         }),
         fetch(`/api/connections?workspaceId=${encodeURIComponent(workspaceId)}`, {
           credentials: "same-origin",
+          signal,
         }),
       ]);
 
+      if (signal.aborted || activeWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
+
       if (rulesRes.ok) {
         const rulesData: unknown = await rulesRes.json().catch(() => null);
-        if (rulesData && typeof rulesData === "object" && "rule" in rulesData) {
+        if (
+          !signal.aborted &&
+          activeWorkspaceIdRef.current === workspaceId &&
+          rulesData &&
+          typeof rulesData === "object" &&
+          "rule" in rulesData
+        ) {
           const loadedRule = (rulesData as { rule: ScheduleRuleDto }).rule;
           setRule(loadedRule);
           if (Array.isArray(loadedRule.platformsJson) && loadedRule.platformsJson.length > 0) {
@@ -79,23 +98,51 @@ export default function ImportPage() {
 
       if (connsRes.ok) {
         const connsData: unknown = await connsRes.json().catch(() => null);
-        if (connsData && typeof connsData === "object" && "connections" in connsData) {
+        if (
+          !signal.aborted &&
+          activeWorkspaceIdRef.current === workspaceId &&
+          connsData &&
+          typeof connsData === "object" &&
+          "connections" in connsData
+        ) {
           setConnections((connsData as { connections: ConnectionDto[] }).connections ?? []);
         }
       }
-    } catch {
+    } catch (err) {
+      if (isAbortError(err)) return;
       // Non-fatal metadata load; defaults remain active.
     }
   }, []);
 
   useEffect(() => {
-    if (session.activeWorkspaceId) {
-      void loadMeta(session.activeWorkspaceId);
-      setScanResult(null);
-      setDrafts({});
-      setCommitSummary(null);
-      setError(null);
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    setRule(null);
+    setConnections([]);
+    setPlatforms(["instagram", "youtube"]);
+    setActiveEditPlatform("instagram");
+    setScanResult(null);
+    setDrafts({});
+    setCommitSummary(null);
+    setError(null);
+    setScanning(false);
+    setCommitting(false);
+
+    if (!session.activeWorkspaceId) {
+      return;
     }
+
+    const controller = new AbortController();
+    metaAbortRef.current = controller;
+    void loadMeta(session.activeWorkspaceId, controller.signal);
+
+    return () => {
+      controller.abort();
+      if (metaAbortRef.current === controller) {
+        metaAbortRef.current = null;
+      }
+      scanAbortRef.current?.abort();
+    };
   }, [session.activeWorkspaceId, loadMeta]);
 
   const gdriveConnection = useMemo(
@@ -117,7 +164,8 @@ export default function ImportPage() {
 
   async function handleScan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!session.activeWorkspaceId) return;
+    const workspaceId = session.activeWorkspaceId;
+    if (!workspaceId) return;
     if (!folderUrlOrId.trim()) {
       setError("Paste a Google Drive folder URL or folder ID.");
       return;
@@ -126,6 +174,10 @@ export default function ImportPage() {
       setError("Select at least one target platform.");
       return;
     }
+
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
 
     setScanning(true);
     setError(null);
@@ -136,14 +188,16 @@ export default function ImportPage() {
         method: "POST",
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
-          workspaceId: session.activeWorkspaceId,
+          workspaceId,
           folderUrlOrId: folderUrlOrId.trim(),
           platforms,
           category: category.trim() || undefined,
         }),
       });
       const data: unknown = await response.json().catch(() => null);
+      if (controller.signal.aborted || activeWorkspaceIdRef.current !== workspaceId) return;
       if (!response.ok || !data || typeof data !== "object" || !("files" in data)) {
         throw new Error(parseApiError(data, "Failed to scan Google Drive folder"));
       }
@@ -172,11 +226,16 @@ export default function ImportPage() {
       }
       setDrafts(nextDrafts);
     } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted || activeWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
       setError(err instanceof Error ? err.message : "Failed to scan Google Drive folder");
       setScanResult(null);
       setDrafts({});
     } finally {
-      setScanning(false);
+      if (!controller.signal.aborted && activeWorkspaceIdRef.current === workspaceId) {
+        setScanning(false);
+      }
     }
   }
 
@@ -259,7 +318,8 @@ export default function ImportPage() {
   }, [scanResult, drafts, maxHashtags, lowercaseTagsOnly]);
 
   async function handleCommit() {
-    if (!session.activeWorkspaceId || !scanResult) return;
+    const workspaceId = session.activeWorkspaceId;
+    if (!workspaceId || !scanResult) return;
     if (validationStats.selectedFiles.length === 0) {
       setError("Select at least one video to queue.");
       return;
@@ -318,20 +378,30 @@ export default function ImportPage() {
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          workspaceId: session.activeWorkspaceId,
+          workspaceId,
           platforms: scanResult.platforms,
           items,
         }),
       });
       const data: unknown = await response.json().catch(() => null);
-      if (!response.ok || !data || typeof data !== "object") {
+      if (activeWorkspaceIdRef.current !== workspaceId) return;
+      if (!response.ok) {
         throw new Error(parseApiError(data, "Failed to queue selected videos"));
       }
-      setCommitSummary(data as ImportCommitResponse);
+      const summary = parseImportCommitResponse(data);
+      if (!summary) {
+        throw new Error("Unexpected response format from import commit");
+      }
+      setCommitSummary(summary);
+      setScanResult(null);
+      setDrafts({});
     } catch (err) {
+      if (activeWorkspaceIdRef.current !== workspaceId) return;
       setError(err instanceof Error ? err.message : "Failed to queue selected videos");
     } finally {
-      setCommitting(false);
+      if (activeWorkspaceIdRef.current === workspaceId) {
+        setCommitting(false);
+      }
     }
   }
 

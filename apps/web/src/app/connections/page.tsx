@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Lock } from "lucide-react";
 import { ConnectionCard, type ConnectionCardConfig } from "@/components/connection-card";
 import { NavShell } from "@/components/nav-shell";
 import { useWorkspaceSession } from "@/components/workspace-context";
-import { parseApiError, type ConnectionDto } from "@/lib/ui-helpers";
+import { isAbortError, parseApiError, type ConnectionDto } from "@/lib/ui-helpers";
 
 const CONNECTION_CARDS: readonly ConnectionCardConfig[] = [
   {
@@ -56,6 +56,10 @@ export default function ConnectionsPage() {
   const [oauthBanner, setOauthBanner] = useState<{ kind: "ok" | "error"; text: string } | null>(
     null
   );
+  const activeWorkspaceIdRef = useRef<string | null>(null);
+  const prevWorkspaceIdRef = useRef<string | null>(null);
+
+  activeWorkspaceIdRef.current = session.activeWorkspaceId;
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -75,29 +79,54 @@ export default function ConnectionsPage() {
     }
   }, []);
 
-  const loadConnections = useCallback(async (workspaceId: string) => {
+  const loadConnections = useCallback(async (workspaceId: string, signal: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
       const response = await fetch(`/api/connections?workspaceId=${encodeURIComponent(workspaceId)}`, {
         credentials: "same-origin",
+        signal,
       });
       const data: unknown = await response.json().catch(() => null);
+      if (signal.aborted || activeWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
       if (!response.ok || !data || typeof data !== "object" || !("connections" in data)) {
         throw new Error(parseApiError(data, "Failed to load connections"));
       }
       setConnections((data as { connections: ConnectionDto[] }).connections ?? []);
     } catch (err) {
+      if (isAbortError(err) || signal.aborted || activeWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
       setError(err instanceof Error ? err.message : "Failed to load connections");
     } finally {
-      setLoading(false);
+      if (!signal.aborted && activeWorkspaceIdRef.current === workspaceId) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (session.activeWorkspaceId) {
-      void loadConnections(session.activeWorkspaceId);
+    const nextWorkspaceId = session.activeWorkspaceId;
+    if (prevWorkspaceIdRef.current && nextWorkspaceId && prevWorkspaceIdRef.current !== nextWorkspaceId) {
+      setOauthBanner(null);
     }
+    prevWorkspaceIdRef.current = nextWorkspaceId;
+
+    setConnections([]);
+    setError(null);
+
+    if (!nextWorkspaceId) {
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    void loadConnections(nextWorkspaceId, controller.signal);
+    return () => {
+      controller.abort();
+    };
   }, [session.activeWorkspaceId, loadConnections]);
 
   const byPlatform = useMemo(
@@ -106,6 +135,8 @@ export default function ConnectionsPage() {
   );
 
   async function handleSave(payload: Record<string, unknown>) {
+    const requestWorkspaceId =
+      typeof payload.workspaceId === "string" ? payload.workspaceId : session.activeWorkspaceId;
     const response = await fetch("/api/connections", {
       method: "POST",
       credentials: "same-origin",
@@ -117,6 +148,7 @@ export default function ConnectionsPage() {
       throw new Error(parseApiError(data, "Failed to save connection"));
     }
     const saved = (data as { connection: ConnectionDto }).connection;
+    if (activeWorkspaceIdRef.current !== requestWorkspaceId) return;
     setConnections((prev) => {
       const others = prev.filter((c) => c.platform !== saved.platform);
       return [saved, ...others];
@@ -124,9 +156,10 @@ export default function ConnectionsPage() {
   }
 
   async function handleDisconnect(connectionId: string) {
-    if (!session.activeWorkspaceId) return;
+    const workspaceId = session.activeWorkspaceId;
+    if (!workspaceId) return;
     const response = await fetch(
-      `/api/connections?id=${encodeURIComponent(connectionId)}&workspaceId=${encodeURIComponent(session.activeWorkspaceId)}`,
+      `/api/connections?id=${encodeURIComponent(connectionId)}&workspaceId=${encodeURIComponent(workspaceId)}`,
       {
         method: "DELETE",
         credentials: "same-origin",
@@ -137,6 +170,7 @@ export default function ConnectionsPage() {
       throw new Error(parseApiError(data, "Failed to disconnect account"));
     }
     const updated = (data as { connection: ConnectionDto }).connection;
+    if (activeWorkspaceIdRef.current !== workspaceId) return;
     setConnections((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
   }
 
@@ -198,7 +232,7 @@ export default function ConnectionsPage() {
           <div className="space-y-4">
             {CONNECTION_CARDS.map((card) => (
               <ConnectionCard
-                key={card.platform}
+                key={`${session.activeWorkspaceId ?? "none"}-${card.platform}`}
                 config={card}
                 workspaceId={session.activeWorkspaceId}
                 timezone={session.activeWorkspace?.timezone}

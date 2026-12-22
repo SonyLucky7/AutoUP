@@ -349,3 +349,45 @@ export function parseApiError(payload: unknown, fallback: string): string {
   }
   return fallback;
 }
+
+export interface JobRowActions {
+  canRunNow: boolean;
+  canRetry: boolean;
+  showReconnect: boolean;
+}
+
+export function getJobRowActions(
+  jobStatus: PublishJobStatus,
+  connectionStatus?: ConnectionStatus
+): JobRowActions {
+  const canRetry =
+    jobStatus === "FAILED" || jobStatus === "RETRY" || jobStatus === "NEEDS_ACTION";
+  const showReconnect =
+    canRetry && (jobStatus === "NEEDS_ACTION" || connectionStatus === "NEEDS_ACTION");
+  const canRunNow = jobStatus === "QUEUED" || jobStatus === "RETRY";
+  return { canRunNow, canRetry, showReconnect };
+}
+
+export function parseImportCommitResponse(payload: unknown): ImportCommitResponse | null {
+  if (!payload || typeof payload !== "object") return null;
+  const candidate = payload as Partial<Record<keyof ImportCommitResponse, unknown>>;
+  if (
+    typeof candidate.assetsCreated !== "number" ||
+    !Number.isFinite(candidate.assetsCreated) ||
+    typeof candidate.jobsCreated !== "number" ||
+    !Number.isFinite(candidate.jobsCreated) ||
+    typeof candidate.skippedDuplicates !== "number" ||
+    !Number.isFinite(candidate.skippedDuplicates)
+  ) {
+    return null;
+  }
+  return {
+    assetsCreated: candidate.assetsCreated,
+    jobsCreated: candidate.jobsCreated,
+    skippedDuplicates: candidate.skippedDuplicates,
+  };
+}
+
+export function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === "AbortError";
+}

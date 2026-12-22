@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { AlertCircle, CheckCircle2, Save } from "lucide-react";
 import type { PublishPlatform } from "@autoup/core/db";
 import { NavShell } from "@/components/nav-shell";
 import { useWorkspaceSession } from "@/components/workspace-context";
 import {
   COMMON_TIMEZONES,
+  isAbortError,
   parseApiError,
   PUBLISH_PLATFORM_OPTIONS,
   type ScheduleRuleDto,
@@ -38,24 +39,37 @@ export default function SettingsPage() {
   const [ruleLoading, setRuleLoading] = useState(false);
   const [ruleSaving, setRuleSaving] = useState(false);
   const [ruleNotice, setRuleNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const activeWorkspaceIdRef = useRef<string | null>(null);
+
+  activeWorkspaceIdRef.current = session.activeWorkspaceId;
 
   useEffect(() => {
-    if (!session.activeWorkspace) return;
+    setWsSaving(false);
+    setWebhookInput("");
+    setWsNotice(null);
+    if (!session.activeWorkspace) {
+      setWsName("");
+      setTimezone("Asia/Kolkata");
+      setDryRun(true);
+      return;
+    }
     setWsName(session.activeWorkspace.name);
     setTimezone(session.activeWorkspace.timezone);
     setDryRun(session.activeWorkspace.dryRun);
-    setWebhookInput("");
-    setWsNotice(null);
   }, [session.activeWorkspace?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const loadRule = useCallback(async (workspaceId: string) => {
+  const loadRule = useCallback(async (workspaceId: string, signal: AbortSignal) => {
     setRuleLoading(true);
     setRuleNotice(null);
     try {
       const response = await fetch(`/api/rules?workspaceId=${encodeURIComponent(workspaceId)}`, {
         credentials: "same-origin",
+        signal,
       });
       const data: unknown = await response.json().catch(() => null);
+      if (signal.aborted || activeWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
       if (!response.ok || !data || typeof data !== "object" || !("rule" in data)) {
         throw new Error(parseApiError(data, "Failed to load schedule rules"));
       }
@@ -69,24 +83,48 @@ export default function SettingsPage() {
       setYtUseNativeSchedule(rule.ytUseNativeSchedule);
       setGraceMinutes(rule.graceMinutes);
     } catch (err) {
+      if (isAbortError(err) || signal.aborted || activeWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
       setRuleNotice({
         kind: "error",
         text: err instanceof Error ? err.message : "Failed to load schedule rules",
       });
     } finally {
-      setRuleLoading(false);
+      if (!signal.aborted && activeWorkspaceIdRef.current === workspaceId) {
+        setRuleLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (session.activeWorkspaceId) {
-      void loadRule(session.activeWorkspaceId);
+    setSlotsText("12:30, 20:30");
+    setPlatforms(["instagram", "youtube"]);
+    setMaxHashtags(5);
+    setLowercaseTagsOnly(true);
+    setIgKeywordTemplate("");
+    setYtDefaultPlaylistId("");
+    setYtUseNativeSchedule(true);
+    setGraceMinutes(180);
+    setRuleNotice(null);
+    setRuleSaving(false);
+
+    if (!session.activeWorkspaceId) {
+      setRuleLoading(false);
+      return;
     }
+
+    const controller = new AbortController();
+    void loadRule(session.activeWorkspaceId, controller.signal);
+    return () => {
+      controller.abort();
+    };
   }, [session.activeWorkspaceId, loadRule]);
 
   async function saveWorkspace(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!session.activeWorkspaceId) return;
+    const workspaceId = session.activeWorkspaceId;
+    if (!workspaceId) return;
     setWsSaving(true);
     setWsNotice(null);
     try {
@@ -99,61 +137,64 @@ export default function SettingsPage() {
         payload.webhookUrl = webhookInput.trim();
       }
 
-      const response = await fetch(
-        `/api/workspaces/${encodeURIComponent(session.activeWorkspaceId)}`,
-        {
-          method: "PATCH",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(payload),
-        }
-      );
+      const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
       const data: unknown = await response.json().catch(() => null);
       if (!response.ok || !data || typeof data !== "object" || !("workspace" in data)) {
         throw new Error(parseApiError(data, "Failed to save workspace settings"));
       }
       const updated = (data as { workspace: WorkspaceDto }).workspace;
       session.updateWorkspaceInList(updated);
+      if (activeWorkspaceIdRef.current !== workspaceId) return;
       setWebhookInput("");
       setWsNotice({ kind: "ok", text: "Workspace settings saved." });
     } catch (err) {
+      if (activeWorkspaceIdRef.current !== workspaceId) return;
       setWsNotice({
         kind: "error",
         text: err instanceof Error ? err.message : "Failed to save workspace settings",
       });
     } finally {
-      setWsSaving(false);
+      if (activeWorkspaceIdRef.current === workspaceId) {
+        setWsSaving(false);
+      }
     }
   }
 
   async function clearWebhook() {
-    if (!session.activeWorkspaceId) return;
+    const workspaceId = session.activeWorkspaceId;
+    if (!workspaceId) return;
     setWsSaving(true);
     setWsNotice(null);
     try {
-      const response = await fetch(
-        `/api/workspaces/${encodeURIComponent(session.activeWorkspaceId)}`,
-        {
-          method: "PATCH",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ webhookUrl: null }),
-        }
-      );
+      const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ webhookUrl: null }),
+      });
       const data: unknown = await response.json().catch(() => null);
       if (!response.ok || !data || typeof data !== "object" || !("workspace" in data)) {
         throw new Error(parseApiError(data, "Failed to clear webhook"));
       }
       session.updateWorkspaceInList((data as { workspace: WorkspaceDto }).workspace);
+      if (activeWorkspaceIdRef.current !== workspaceId) return;
       setWebhookInput("");
       setWsNotice({ kind: "ok", text: "Alert webhook cleared." });
     } catch (err) {
+      if (activeWorkspaceIdRef.current !== workspaceId) return;
       setWsNotice({
         kind: "error",
         text: err instanceof Error ? err.message : "Failed to clear webhook",
       });
     } finally {
-      setWsSaving(false);
+      if (activeWorkspaceIdRef.current === workspaceId) {
+        setWsSaving(false);
+      }
     }
   }
 
@@ -168,7 +209,8 @@ export default function SettingsPage() {
 
   async function saveRules(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!session.activeWorkspaceId) return;
+    const workspaceId = session.activeWorkspaceId;
+    if (!workspaceId) return;
     setRuleNotice(null);
 
     const parsedSlots = slotsText
@@ -195,7 +237,7 @@ export default function SettingsPage() {
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          workspaceId: session.activeWorkspaceId,
+          workspaceId,
           slotsJson: parsedSlots,
           platformsJson: platforms,
           maxHashtags: Number(maxHashtags),
@@ -207,6 +249,7 @@ export default function SettingsPage() {
         }),
       });
       const data: unknown = await response.json().catch(() => null);
+      if (activeWorkspaceIdRef.current !== workspaceId) return;
       if (!response.ok || !data || typeof data !== "object" || !("rule" in data)) {
         throw new Error(parseApiError(data, "Failed to save schedule rules"));
       }
@@ -215,12 +258,15 @@ export default function SettingsPage() {
       setPlatforms(saved.platformsJson);
       setRuleNotice({ kind: "ok", text: "Schedule and SEO rules saved." });
     } catch (err) {
+      if (activeWorkspaceIdRef.current !== workspaceId) return;
       setRuleNotice({
         kind: "error",
         text: err instanceof Error ? err.message : "Failed to save schedule rules",
       });
     } finally {
-      setRuleSaving(false);
+      if (activeWorkspaceIdRef.current === workspaceId) {
+        setRuleSaving(false);
+      }
     }
   }
 

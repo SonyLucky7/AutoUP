@@ -6,8 +6,13 @@ import { NavShell } from "@/components/nav-shell";
 import { SponsorLink } from "@/components/sponsor-link";
 import {
   evaluateCaptionStatus,
+  formatBytes,
+  getJobRowActions,
   getSafeExternalUrl,
   getSafeSponsorUrl,
+  isAbortError,
+  parseApiError,
+  parseImportCommitResponse,
 } from "@/lib/ui-helpers";
 
 const ORIGINAL_SPONSOR_URL = process.env.NEXT_PUBLIC_SPONSOR_URL;
@@ -269,5 +274,90 @@ describe("evaluateCaptionStatus", () => {
     });
     expect(bad.valid).toBe(false);
     expect(bad.hashtagCount).toBe(6);
+  });
+});
+
+describe("getJobRowActions", () => {
+  it("never shows Retry or Reconnect & Retry on PUBLISHED, QUEUED, or RUNNING jobs even if connection needs action", () => {
+    expect(getJobRowActions("PUBLISHED", "NEEDS_ACTION")).toEqual({
+      canRunNow: false,
+      canRetry: false,
+      showReconnect: false,
+    });
+    expect(getJobRowActions("QUEUED", "NEEDS_ACTION")).toEqual({
+      canRunNow: true,
+      canRetry: false,
+      showReconnect: false,
+    });
+    expect(getJobRowActions("RUNNING", "NEEDS_ACTION")).toEqual({
+      canRunNow: false,
+      canRetry: false,
+      showReconnect: false,
+    });
+  });
+
+  it("shows Retry on FAILED/RETRY/NEEDS_ACTION and gates Reconnect & Retry appropriately", () => {
+    expect(getJobRowActions("NEEDS_ACTION", "NEEDS_ACTION")).toEqual({
+      canRunNow: false,
+      canRetry: true,
+      showReconnect: true,
+    });
+    expect(getJobRowActions("NEEDS_ACTION", "CONNECTED")).toEqual({
+      canRunNow: false,
+      canRetry: true,
+      showReconnect: true,
+    });
+    expect(getJobRowActions("FAILED", "NEEDS_ACTION")).toEqual({
+      canRunNow: false,
+      canRetry: true,
+      showReconnect: true,
+    });
+    expect(getJobRowActions("FAILED", "CONNECTED")).toEqual({
+      canRunNow: false,
+      canRetry: true,
+      showReconnect: false,
+    });
+    expect(getJobRowActions("RETRY", "CONNECTED")).toEqual({
+      canRunNow: true,
+      canRetry: true,
+      showReconnect: false,
+    });
+  });
+});
+
+describe("parseImportCommitResponse / isAbortError / formatBytes / parseApiError", () => {
+  it("accepts valid import commit summaries and rejects malformed responses", () => {
+    expect(
+      parseImportCommitResponse({ assetsCreated: 2, jobsCreated: 4, skippedDuplicates: 1 })
+    ).toEqual({ assetsCreated: 2, jobsCreated: 4, skippedDuplicates: 1 });
+
+    expect(parseImportCommitResponse(null)).toBeNull();
+    expect(parseImportCommitResponse({})).toBeNull();
+    expect(
+      parseImportCommitResponse({ assetsCreated: 2, jobsCreated: "4", skippedDuplicates: 0 })
+    ).toBeNull();
+    expect(
+      parseImportCommitResponse({ assetsCreated: 2, jobsCreated: 4, skippedDuplicates: undefined })
+    ).toBeNull();
+  });
+
+  it("detects AbortError instances cleanly", () => {
+    const abortErr = new Error("aborted");
+    abortErr.name = "AbortError";
+    expect(isAbortError(abortErr)).toBe(true);
+    expect(isAbortError(new Error("network"))).toBe(false);
+    expect(isAbortError({ name: "AbortError" })).toBe(false);
+  });
+
+  it("formats byte sizes and extracts API error strings", () => {
+    expect(formatBytes(0)).toBe("—");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(2048)).toBe("2.0 KB");
+    expect(formatBytes(5 * 1024 * 1024)).toBe("5.0 MB");
+    expect(formatBytes(2 * 1024 * 1024 * 1024)).toBe("2.00 GB");
+
+    expect(parseApiError({ error: "Bad request" }, "fallback")).toBe("Bad request");
+    expect(parseApiError({ error: "   " }, "fallback")).toBe("fallback");
+    expect(parseApiError(null, "fallback")).toBe("fallback");
   });
 });

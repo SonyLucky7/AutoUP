@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
@@ -16,8 +16,10 @@ import { JobStatusBadge, LogLevelBadge, PlatformBadge } from "@/components/statu
 import { useWorkspaceSession } from "@/components/workspace-context";
 import {
   formatSlotDate,
+  getJobRowActions,
   getPlatformLabel,
   getSafeExternalUrl,
+  isAbortError,
   parseApiError,
   withWorkspaceParam,
   type ConnectionDto,
@@ -50,20 +52,37 @@ export default function DashboardPage() {
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [filter, setFilter] = useState<FilterTab>("ALL");
   const [expandedLogIds, setExpandedLogIds] = useState<Record<string, boolean>>({});
+  const activeWorkspaceIdRef = useRef<string | null>(null);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
-  const loadWorkspaceData = useCallback(async (workspaceId: string) => {
+  activeWorkspaceIdRef.current = session.activeWorkspaceId;
+
+  const loadWorkspaceData = useCallback(async (workspaceId: string, signal?: AbortSignal) => {
+    loadAbortRef.current?.abort();
+    const controller = signal ? null : new AbortController();
+    const activeSignal = signal ?? controller!.signal;
+    if (controller) {
+      loadAbortRef.current = controller;
+    }
+
     setLoadingData(true);
     try {
       const [jobsRes, connsRes] = await Promise.all([
         fetch(`/api/jobs?workspaceId=${encodeURIComponent(workspaceId)}`, {
           credentials: "same-origin",
+          signal: activeSignal,
         }),
         fetch(`/api/connections?workspaceId=${encodeURIComponent(workspaceId)}`, {
           credentials: "same-origin",
+          signal: activeSignal,
         }),
       ]);
       const jobsJson: unknown = await jobsRes.json().catch(() => null);
       const connsJson: unknown = await connsRes.json().catch(() => null);
+
+      if (activeSignal.aborted || activeWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
 
       if (!jobsRes.ok) {
         throw new Error(parseApiError(jobsJson, "Failed to load queue jobs"));
@@ -83,19 +102,42 @@ export default function DashboardPage() {
           : []
       );
     } catch (err) {
+      if (isAbortError(err) || activeSignal.aborted || activeWorkspaceIdRef.current !== workspaceId) {
+        return;
+      }
       setNotice({
         kind: "error",
         text: err instanceof Error ? err.message : "Failed to load dashboard data",
       });
     } finally {
-      setLoadingData(false);
+      if (!activeSignal.aborted && activeWorkspaceIdRef.current === workspaceId) {
+        setLoadingData(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (session.activeWorkspaceId) {
-      void loadWorkspaceData(session.activeWorkspaceId);
+    setJobs([]);
+    setConnections([]);
+    setNotice(null);
+    setExpandedLogIds({});
+    setActionBusy(null);
+
+    if (!session.activeWorkspaceId) {
+      setLoadingData(false);
+      return;
     }
+
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    void loadWorkspaceData(session.activeWorkspaceId, controller.signal);
+
+    return () => {
+      controller.abort();
+      if (loadAbortRef.current === controller) {
+        loadAbortRef.current = null;
+      }
+    };
   }, [session.activeWorkspaceId, loadWorkspaceData]);
 
   const needsActionConnections = useMemo(
@@ -130,7 +172,8 @@ export default function DashboardPage() {
   );
 
   async function handleRunNow(jobId?: string) {
-    if (!session.activeWorkspaceId) return;
+    const workspaceId = session.activeWorkspaceId;
+    if (!workspaceId) return;
     setActionBusy(jobId ? `run-${jobId}` : "run-next");
     setNotice(null);
     try {
@@ -139,11 +182,12 @@ export default function DashboardPage() {
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          workspaceId: session.activeWorkspaceId,
+          workspaceId,
           ...(jobId ? { jobId } : {}),
         }),
       });
       const data: unknown = await response.json().catch(() => null);
+      if (activeWorkspaceIdRef.current !== workspaceId) return;
       if (!response.ok) {
         throw new Error(parseApiError(data, "No pending job available to run now"));
       }
@@ -151,19 +195,23 @@ export default function DashboardPage() {
         kind: "ok",
         text: "Job queued for immediate pickup by the background worker.",
       });
-      await loadWorkspaceData(session.activeWorkspaceId);
+      await loadWorkspaceData(workspaceId);
     } catch (err) {
+      if (activeWorkspaceIdRef.current !== workspaceId) return;
       setNotice({
         kind: "error",
         text: err instanceof Error ? err.message : "Failed to trigger job",
       });
     } finally {
-      setActionBusy(null);
+      if (activeWorkspaceIdRef.current === workspaceId) {
+        setActionBusy(null);
+      }
     }
   }
 
   async function handleRetry(jobId: string, reconnect: boolean) {
-    if (!session.activeWorkspaceId) return;
+    const workspaceId = session.activeWorkspaceId;
+    if (!workspaceId) return;
     setActionBusy(`retry-${jobId}`);
     setNotice(null);
     try {
@@ -174,6 +222,7 @@ export default function DashboardPage() {
         body: JSON.stringify({ reconnect }),
       });
       const data: unknown = await response.json().catch(() => null);
+      if (activeWorkspaceIdRef.current !== workspaceId) return;
       if (!response.ok) {
         throw new Error(parseApiError(data, "Failed to retry job"));
       }
@@ -183,14 +232,17 @@ export default function DashboardPage() {
           ? "Connection marked active and job re-queued."
           : "Job re-queued for dispatch.",
       });
-      await loadWorkspaceData(session.activeWorkspaceId);
+      await loadWorkspaceData(workspaceId);
     } catch (err) {
+      if (activeWorkspaceIdRef.current !== workspaceId) return;
       setNotice({
         kind: "error",
         text: err instanceof Error ? err.message : "Failed to retry job",
       });
     } finally {
-      setActionBusy(null);
+      if (activeWorkspaceIdRef.current === workspaceId) {
+        setActionBusy(null);
+      }
     }
   }
 
@@ -426,13 +478,10 @@ export default function DashboardPage() {
                     const expanded = Boolean(expandedLogIds[job.id]);
                     const permalink = getSafeExternalUrl(job.publishedPermalink);
                     const conn = connectionMap.get(job.connectionId);
-                    const canRetry =
-                      job.status === "FAILED" ||
-                      job.status === "RETRY" ||
-                      job.status === "NEEDS_ACTION";
-                    const showReconnect =
-                      job.status === "NEEDS_ACTION" || conn?.status === "NEEDS_ACTION";
-                    const canRunNow = job.status === "QUEUED" || job.status === "RETRY";
+                    const { canRetry, showReconnect, canRunNow } = getJobRowActions(
+                      job.status,
+                      conn?.status
+                    );
                     const previewText =
                       job.platform === "youtube"
                         ? job.resolvedTitle || job.resolvedCaption || "—"
