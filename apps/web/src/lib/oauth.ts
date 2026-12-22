@@ -76,21 +76,23 @@ export function resolveOAuthAppCredentials(
 ): { clientId?: string; clientSecret?: string } {
   let byok: ByokAppConfig | undefined;
   if (existing?.byokAppConfigEncrypted) {
+    let decrypted: unknown;
     try {
-      const decrypted = ctx.vault.decryptJson<unknown>(existing.byokAppConfigEncrypted);
-      if (isRecord(decrypted)) {
-        byok = decrypted as ByokAppConfig;
-      }
+      decrypted = ctx.vault.decryptJson<unknown>(existing.byokAppConfigEncrypted);
     } catch {
-      byok = undefined;
+      throw new Error("Failed to decrypt workspace BYOK OAuth app configuration");
     }
+    if (!isRecord(decrypted)) {
+      throw new Error("Invalid workspace BYOK OAuth app configuration");
+    }
+    byok = decrypted as ByokAppConfig;
   }
 
   if (provider === "google") {
     const byokId = asNonEmptyString(byok?.clientId) ?? asNonEmptyString(byok?.googleClientId);
     const byokSecret =
       asNonEmptyString(byok?.clientSecret) ?? asNonEmptyString(byok?.googleClientSecret);
-    if (byokId) {
+    if (byokId || byokSecret) {
       return {
         clientId: byokId,
         clientSecret: byokSecret,
@@ -105,7 +107,7 @@ export function resolveOAuthAppCredentials(
   const byokId = asNonEmptyString(byok?.appId) ?? asNonEmptyString(byok?.metaAppId);
   const byokSecret =
     asNonEmptyString(byok?.appSecret) ?? asNonEmptyString(byok?.metaAppSecret);
-  if (byokId) {
+  if (byokId || byokSecret) {
     return {
       clientId: byokId,
       clientSecret: byokSecret,

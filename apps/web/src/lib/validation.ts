@@ -9,6 +9,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+export const MAX_PASSWORD_LENGTH = 256;
+
 export const ALL_PLATFORMS: readonly PlatformType[] = [
   "youtube",
   "instagram",

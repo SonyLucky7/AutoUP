@@ -151,11 +151,18 @@ export async function POST(request: Request): Promise<Response> {
       if (existing?.byokAppConfigEncrypted) {
         try {
           const decrypted = ctx.vault.decryptJson<unknown>(existing.byokAppConfigEncrypted);
-          if (isRecord(decrypted)) {
-            existingByok = decrypted;
+          if (!isRecord(decrypted)) {
+            return Response.json(
+              { error: "Stored workspace BYOK OAuth configuration is invalid" },
+              { status: 500 }
+            );
           }
+          existingByok = decrypted;
         } catch {
-          existingByok = {};
+          return Response.json(
+            { error: "Failed to decrypt stored workspace BYOK OAuth configuration" },
+            { status: 500 }
+          );
         }
       }
       byokAppConfigEncrypted = ctx.vault.encryptJson({

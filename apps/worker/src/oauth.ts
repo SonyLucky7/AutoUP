@@ -143,7 +143,12 @@ function resolveCredentialPair(
   envId: string | undefined,
   envSecret: string | undefined
 ): { id?: string; secret?: string } {
-  if (byokId && byokSecret) {
+  if (byokId || byokSecret) {
+    if (!byokId || !byokSecret) {
+      throw new Error(
+        "Incomplete workspace BYOK OAuth credentials: both client/app ID and secret are required"
+      );
+    }
     return { id: byokId, secret: byokSecret };
   }
   if (envId && envSecret) {

@@ -1589,4 +1589,133 @@ describe("autoup.dev web API routes", () => {
       else process.env.DATABASE_URL = prevDbUrl;
     }
   });
+
+  it("caps password length at 256 characters on register and login and rejects unknown emails cleanly", async () => {
+    const exactMax = "a".repeat(256);
+    const tooLong = "a".repeat(257);
+
+    const overRegister = await registerPost(
+      makeRequest("/api/auth/register", {
+        method: "POST",
+        body: { email: "toolong@autoup.dev", password: tooLong, name: "Too Long" },
+      })
+    );
+    expect(overRegister.status).toBe(400);
+
+    const okRegister = await registerUser("exact256@autoup.dev", exactMax, "Exact");
+    expect(okRegister.res.status).toBe(201);
+
+    const okLogin = await loginPost(
+      makeRequest("/api/auth/login", {
+        method: "POST",
+        body: { email: "exact256@autoup.dev", password: exactMax },
+      })
+    );
+    expect(okLogin.status).toBe(200);
+
+    const overLogin = await loginPost(
+      makeRequest("/api/auth/login", {
+        method: "POST",
+        body: { email: "exact256@autoup.dev", password: tooLong },
+      })
+    );
+    expect(overLogin.status).toBe(401);
+
+    const unknownLogin = await loginPost(
+      makeRequest("/api/auth/login", {
+        method: "POST",
+        body: { email: "nobody@autoup.dev", password: "somepassword123" },
+      })
+    );
+    expect(unknownLogin.status).toBe(401);
+  });
+
+  it("fails closed on corrupt BYOK decryption and secret-only partial BYOK credentials", async () => {
+    const alice = await registerUser("byok@autoup.dev");
+    const workspaceId = alice.json.workspace.id;
+
+    // Secret-only Google BYOK must never fall back to server env-google-client-id
+    const secretOnlyRes = await connectionsPost(
+      makeRequest("/api/connections", {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: {
+          workspaceId,
+          platform: "youtube",
+          clientSecret: "tenant-only-secret",
+        },
+      })
+    );
+    expect(secretOnlyRes.status).toBe(201);
+
+    const secretOnlyStart = await oauthStartGet(
+      makeRequest(`/api/oauth/google/start?workspaceId=${workspaceId}&platform=youtube`, {
+        cookie: alice.cookieHeader,
+      }),
+      { params: Promise.resolve({ provider: "google" }) }
+    );
+    expect(secretOnlyStart.status).toBe(400);
+
+    // Secret-only Meta BYOK must never fall back to server env-meta-app-id
+    const metaSecretOnlyRes = await connectionsPost(
+      makeRequest("/api/connections", {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: {
+          workspaceId,
+          platform: "instagram",
+          appSecret: "tenant-only-meta-secret",
+        },
+      })
+    );
+    expect(metaSecretOnlyRes.status).toBe(201);
+
+    const metaSecretOnlyStart = await oauthStartGet(
+      makeRequest(`/api/oauth/meta/start?workspaceId=${workspaceId}&platform=instagram`, {
+        cookie: alice.cookieHeader,
+      }),
+      { params: Promise.resolve({ provider: "meta" }) }
+    );
+    expect(metaSecretOnlyStart.status).toBe(400);
+
+    // Corrupt byokAppConfigEncrypted must fail closed (throw on OAuth start and return 500 on merge)
+    const corruptValue = "v1:corrupt:corrupt:corrupt";
+    const allConns = await db
+      .select()
+      .from(platformConnections)
+      .where(eq(platformConnections.workspaceId, workspaceId));
+    const ytConn = allConns.find((c) => c.platform === "youtube")!;
+    await db
+      .update(platformConnections)
+      .set({ byokAppConfigEncrypted: corruptValue })
+      .where(eq(platformConnections.id, ytConn.id));
+
+    await expect(
+      oauthStartGet(
+        makeRequest(`/api/oauth/google/start?workspaceId=${workspaceId}&platform=youtube`, {
+          cookie: alice.cookieHeader,
+        }),
+        { params: Promise.resolve({ provider: "google" }) }
+      )
+    ).rejects.toThrow(/decrypt/i);
+
+    const corruptMergeRes = await connectionsPost(
+      makeRequest("/api/connections", {
+        method: "POST",
+        cookie: alice.cookieHeader,
+        body: {
+          workspaceId,
+          platform: "youtube",
+          clientId: "should-not-overwrite",
+        },
+      })
+    );
+    expect(corruptMergeRes.status).toBe(500);
+
+    const [ytAfter] = await db
+      .select()
+      .from(platformConnections)
+      .where(eq(platformConnections.id, ytConn.id));
+    expect(ytAfter.byokAppConfigEncrypted).toBe(corruptValue);
+  });
 });

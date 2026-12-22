@@ -1200,10 +1200,10 @@ describe("@autoup/worker", () => {
     }
   });
 
-  it("falls back to oauthEnv as a complete pair instead of mixing partial BYOK credentials", async () => {
+  it("fails closed on partial BYOK credentials and uses oauthEnv only when no BYOK keys are configured", async () => {
     const { db, close } = await createTestDb();
     try {
-      const { vault, connection } = await seedJobFixture(db, {
+      const { vault, connection: idOnlyConn } = await seedJobFixture(db, {
         platform: "youtube",
         authMode: "oauth",
         credentials: {
@@ -1216,11 +1216,91 @@ describe("@autoup/worker", () => {
         tokenExpiresAt: new Date(Date.now() + 2 * 60 * 1000),
       });
 
+      const fetchSpy = vi.fn<typeof fetch>();
+      await expect(
+        ensureFreshConnectionCredentials(
+          db,
+          vault,
+          idOnlyConn,
+          {
+            googleClientId: "env-paired-id",
+            googleClientSecret: "env-paired-secret",
+          },
+          fetchSpy
+        )
+      ).rejects.toThrow("Incomplete workspace BYOK OAuth credentials");
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      const { connection: secretOnlyConn } = await seedJobFixture(db, {
+        platform: "youtube",
+        authMode: "oauth",
+        credentials: {
+          accessToken: "old-yt-tok",
+          refreshToken: "yt-refresh-tok",
+        },
+        byokAppConfig: {
+          clientSecret: "partial-byok-secret-only",
+        },
+        tokenExpiresAt: new Date(Date.now() + 2 * 60 * 1000),
+      });
+
+      await expect(
+        ensureFreshConnectionCredentials(
+          db,
+          vault,
+          secretOnlyConn,
+          {
+            googleClientId: "env-paired-id",
+            googleClientSecret: "env-paired-secret",
+          },
+          fetchSpy
+        )
+      ).rejects.toThrow("Incomplete workspace BYOK OAuth credentials");
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      const { connection: metaPartialConn } = await seedJobFixture(db, {
+        platform: "instagram",
+        authMode: "oauth",
+        credentials: {
+          accessToken: "short-meta-tok",
+          igUserId: "ig_partial",
+        },
+        byokAppConfig: {
+          appSecret: "partial-meta-secret-only",
+        },
+        tokenExpiresAt: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
+      });
+
+      await expect(
+        ensureFreshConnectionCredentials(
+          db,
+          vault,
+          metaPartialConn,
+          {
+            metaAppId: "env-meta-id",
+            metaAppSecret: "env-meta-secret",
+          },
+          fetchSpy
+        )
+      ).rejects.toThrow("Incomplete workspace BYOK OAuth credentials");
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // When neither BYOK id nor secret is set, global oauthEnv is still used.
+      const { connection: envOnlyConn } = await seedJobFixture(db, {
+        platform: "youtube",
+        authMode: "oauth",
+        credentials: {
+          accessToken: "old-yt-tok",
+          refreshToken: "yt-refresh-tok",
+        },
+        tokenExpiresAt: new Date(Date.now() + 2 * 60 * 1000),
+      });
+
       let capturedBody = "";
       await ensureFreshConnectionCredentials(
         db,
         vault,
-        connection,
+        envOnlyConn,
         {
           googleClientId: "env-paired-id",
           googleClientSecret: "env-paired-secret",

@@ -9,6 +9,7 @@ import {
   getPgErrorCode,
   isValidEmail,
   maskWorkspace,
+  MAX_PASSWORD_LENGTH,
   readJsonBody,
 } from "@/lib/validation";
 
@@ -27,6 +28,12 @@ export async function POST(request: Request): Promise<Response> {
   }
   if (password.length < 8) {
     return Response.json({ error: "Password must be at least 8 characters" }, { status: 400 });
+  }
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    return Response.json(
+      { error: `Password must be at most ${MAX_PASSWORD_LENGTH} characters` },
+      { status: 400 }
+    );
   }
 
   const name = asNonEmptyString(body.name) ?? email.split("@")[0];

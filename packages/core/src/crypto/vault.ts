@@ -12,14 +12,21 @@ export interface CryptoVault {
   decryptJson<T>(encoded: string): T;
 }
 
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const BASE64URL_RE = /^[A-Za-z0-9_-]*$/;
+const GCM_IV_LENGTH = 12;
+const GCM_AUTH_TAG_LENGTH = 16;
+
 function normalizeMasterKey(rawKey: string): Buffer {
   const trimmed = rawKey.trim();
   if (/^[0-9a-fA-F]{64}$/.test(trimmed)) {
     return Buffer.from(trimmed, "hex");
   }
-  const b64 = Buffer.from(trimmed, "base64");
-  if (b64.length === 32) {
-    return b64;
+  if (trimmed.length > 0 && BASE64_RE.test(trimmed)) {
+    const b64 = Buffer.from(trimmed, "base64");
+    if (b64.length === 32 && b64.toString("base64") === trimmed) {
+      return b64;
+    }
   }
   throw new Error("AUTOUP_MASTER_KEY must be a 64-char hex or 32-byte base64 key");
 }
@@ -29,9 +36,13 @@ export function createCryptoVault(masterKey: string): CryptoVault {
 
   return {
     encryptJson<T>(value: T): string {
-      const iv = randomBytes(12);
+      const serialized = JSON.stringify(value);
+      if (serialized === undefined) {
+        throw new Error("Cannot encrypt undefined value");
+      }
+      const iv = randomBytes(GCM_IV_LENGTH);
       const cipher = createCipheriv("aes-256-gcm", key, iv);
-      const plain = Buffer.from(JSON.stringify(value), "utf8");
+      const plain = Buffer.from(serialized, "utf8");
       const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
       const tag = cipher.getAuthTag();
       return `v1:${iv.toString("base64url")}:${tag.toString("base64url")}:${encrypted.toString("base64url")}`;
@@ -43,10 +54,28 @@ export function createCryptoVault(masterKey: string): CryptoVault {
         throw new Error("Invalid encrypted secret format");
       }
       const [, ivStr, tagStr, dataStr] = parts;
+      if (
+        !ivStr ||
+        !tagStr ||
+        !dataStr ||
+        !BASE64URL_RE.test(ivStr) ||
+        !BASE64URL_RE.test(tagStr) ||
+        !BASE64URL_RE.test(dataStr)
+      ) {
+        throw new Error("Invalid encrypted secret format");
+      }
       const iv = Buffer.from(ivStr, "base64url");
       const tag = Buffer.from(tagStr, "base64url");
+      if (iv.length !== GCM_IV_LENGTH) {
+        throw new Error("Invalid encrypted secret IV length");
+      }
+      if (tag.length !== GCM_AUTH_TAG_LENGTH) {
+        throw new Error("Invalid encrypted secret auth tag length");
+      }
       const data = Buffer.from(dataStr, "base64url");
-      const decipher = createDecipheriv("aes-256-gcm", key, iv);
+      const decipher = createDecipheriv("aes-256-gcm", key, iv, {
+        authTagLength: GCM_AUTH_TAG_LENGTH,
+      });
       decipher.setAuthTag(tag);
       const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
       return JSON.parse(decrypted.toString("utf8")) as T;
