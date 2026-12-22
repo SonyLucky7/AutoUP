@@ -4,12 +4,14 @@ import {
   assertHttpsUrl,
   buildBinaryRequestInit,
   buildGraphBase,
+  DEFAULT_INSTAGRAM_HASHTAG_RULE,
   defaultSleep,
   emitPublishLog,
   parseJsonObject,
   parseMetaApiError,
   PlatformApiError,
   safeFetch,
+  safeReadText,
 } from "./types.js";
 import type {
   AdapterDeps,
@@ -58,6 +60,10 @@ function isFallbackEligibleIgError(err: unknown): boolean {
   return classifyPublishError(err).kind === "RETRY_TRANSIENT";
 }
 
+function stripUrlQueryStrings(text: string): string {
+  return text.replace(/(https?:\/\/[^\s"'<>?#]+)\?[^\s"'<>#]*/gi, "$1?[REDACTED]");
+}
+
 interface ContainerStatusResult {
   statusCode: string;
   statusDetail: string;
@@ -73,16 +79,14 @@ export class InstagramAdapter implements PlatformAdapter {
 
   constructor(deps: AdapterDeps = {}) {
     this.deps = deps;
-    this.fetchImpl = deps.fetchImpl ?? globalThis.fetch;
+    this.fetchImpl = deps.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
     this.sleepImpl = deps.sleepImpl ?? defaultSleep;
     this.pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.maxPollAttempts = deps.maxPollAttempts ?? DEFAULT_MAX_POLL_ATTEMPTS;
   }
 
   async publish(ctx: PublishContext): Promise<PublishOutcome> {
-    if (ctx.hashtagRule) {
-      validateHashtags(ctx.caption, ctx.hashtagRule);
-    }
+    validateHashtags(ctx.caption, ctx.hashtagRule ?? DEFAULT_INSTAGRAM_HASHTAG_RULE);
 
     const igUserId = ctx.credentials.igUserId?.trim();
     const accessToken = ctx.credentials.accessToken?.trim();
@@ -195,12 +199,13 @@ export class InstagramAdapter implements PlatformAdapter {
       );
       return false;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const safeMsg = stripUrlQueryStrings(rawMsg);
       await emitPublishLog(
         ctx,
         "init_container",
         "WARN",
-        `Range probe failed (${msg}); falling back to rupload`,
+        `Range probe failed (${safeMsg}); falling back to rupload`,
         secrets
       );
       return false;
@@ -236,7 +241,7 @@ export class InstagramAdapter implements PlatformAdapter {
       },
       secrets
     );
-    const rawBody = await res.text();
+    const rawBody = await safeReadText(res, secrets);
     if (!res.ok) {
       throw parseMetaApiError(res.status, rawBody, secrets);
     }
@@ -281,7 +286,7 @@ export class InstagramAdapter implements PlatformAdapter {
       },
       secrets
     );
-    const initRaw = await initRes.text();
+    const initRaw = await safeReadText(initRes, secrets);
     if (!initRes.ok) {
       throw parseMetaApiError(initRes.status, initRaw, secrets);
     }
@@ -317,7 +322,7 @@ export class InstagramAdapter implements PlatformAdapter {
       ),
       secrets
     );
-    const uploadRaw = await uploadRes.text();
+    const uploadRaw = await safeReadText(uploadRes, secrets);
 
     let alreadyFinished = false;
     if (!uploadRes.ok) {
@@ -377,7 +382,7 @@ export class InstagramAdapter implements PlatformAdapter {
       },
       secrets
     );
-    const rawBody = await res.text();
+    const rawBody = await safeReadText(res, secrets);
     if (!res.ok) {
       throw parseMetaApiError(res.status, rawBody, secrets);
     }
@@ -468,7 +473,7 @@ export class InstagramAdapter implements PlatformAdapter {
       },
       secrets
     );
-    const rawBody = await res.text();
+    const rawBody = await safeReadText(res, secrets);
     if (!res.ok) {
       throw parseMetaApiError(res.status, rawBody, secrets);
     }
@@ -502,7 +507,7 @@ export class InstagramAdapter implements PlatformAdapter {
         },
         secrets
       );
-      const rawBody = await res.text();
+      const rawBody = await safeReadText(res, secrets);
       if (!res.ok) {
         const err = parseMetaApiError(res.status, rawBody, secrets);
         await emitPublishLog(

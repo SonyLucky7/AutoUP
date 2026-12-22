@@ -1,5 +1,5 @@
 import { validateHashtags } from "../seo/generator.js";
-import { emitPublishLog } from "./types.js";
+import { DEFAULT_INSTAGRAM_HASHTAG_RULE, emitPublishLog } from "./types.js";
 import type {
   PlatformAdapter,
   PublishContext,
@@ -15,8 +15,10 @@ export class DryRunAdapter implements PlatformAdapter {
   }
 
   async publish(ctx: PublishContext): Promise<PublishOutcome> {
-    if (ctx.hashtagRule) {
-      validateHashtags(ctx.caption, ctx.hashtagRule);
+    const hashtagRule =
+      ctx.hashtagRule ?? (this.platform === "instagram" ? DEFAULT_INSTAGRAM_HASHTAG_RULE : undefined);
+    if (hashtagRule) {
+      validateHashtags(ctx.caption, hashtagRule);
     }
 
     const suffix = ctx.jobId?.trim() || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;

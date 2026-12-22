@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  DEFAULT_INSTAGRAM_HASHTAG_RULE,
   DryRunAdapter,
   FacebookPageAdapter,
   InstagramAdapter,
   PlatformApiError,
   YouTubeAdapter,
   createAdapter,
+  redactSecrets,
+  safeFetch,
+  safeReadText,
 } from "../src/adapters/index.js";
 import type { PublishContext } from "../src/adapters/index.js";
 import { classifyPublishError } from "../src/scheduler/index.js";
@@ -183,7 +187,7 @@ describe("InstagramAdapter", () => {
 
     const outcome = await adapter.publish({
       platform: "instagram",
-      caption: "Fallback clip #reels",
+      caption: "Fallback clip\n\n#reels #cars #viral #explore #shorts",
       media,
       credentials: {
         igUserId: "ig-123",
@@ -239,7 +243,7 @@ describe("InstagramAdapter", () => {
     const adapter = new InstagramAdapter({ fetchImpl, sleepImpl: async () => {} });
     const outcome = await adapter.publish({
       platform: "instagram",
-      caption: "Quirk clip #reels",
+      caption: "Quirk clip\n\n#reels #cars #viral #explore #shorts",
       media: makeMedia(),
       credentials: { igUserId: "ig-123", accessToken: "tok" },
     });
@@ -280,7 +284,7 @@ describe("InstagramAdapter", () => {
     const adapter = new InstagramAdapter({ fetchImpl, sleepImpl: async () => {} });
     const outcome = await adapter.publish({
       platform: "instagram",
-      caption: "Probe fallback #reels",
+      caption: "Probe fallback\n\n#reels #cars #viral #explore #shorts",
       media: makeMedia({ publicHttpsUrl: "https://cdn.example.com/clips/missing.mp4" }),
       credentials: { igUserId: "ig-123", accessToken: "tok" },
     });
@@ -317,7 +321,7 @@ describe("InstagramAdapter", () => {
     const adapter = new InstagramAdapter({ fetchImpl, sleepImpl: async () => {} });
     const outcome = await adapter.publish({
       platform: "instagram",
-      caption: "Insecure url fallback #reels",
+      caption: "Insecure url fallback\n\n#reels #cars #viral #explore #shorts",
       media: makeMedia({ publicHttpsUrl: "http://insecure.example.com/video.mp4" }),
       credentials: { igUserId: "ig-123", accessToken: "tok" },
     });
@@ -361,7 +365,7 @@ describe("InstagramAdapter", () => {
     try {
       await adapter.publish({
         platform: "instagram",
-        caption: "Blocked clip #reels",
+        caption: "Blocked clip\n\n#reels #cars #viral #explore #shorts",
         media,
         credentials: { igUserId: "ig-123", accessToken: rawToken },
       });
@@ -399,6 +403,207 @@ describe("InstagramAdapter", () => {
     ).rejects.toThrow(/lowercase/i);
 
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("enforces default 5-lowercase-tag rule when hashtagRule is omitted", async () => {
+    expect(DEFAULT_INSTAGRAM_HASHTAG_RULE).toEqual({
+      maxHashtags: 5,
+      lowercaseOnly: true,
+      exactCount: true,
+    });
+    const fetchImpl = vi.fn();
+    const adapter = new InstagramAdapter({ fetchImpl });
+
+    await expect(
+      adapter.publish({
+        platform: "instagram",
+        caption: "Only one tag #reels",
+        media: makeMedia(),
+        credentials: { igUserId: "ig-123", accessToken: "tok" },
+      })
+    ).rejects.toThrow(/exactly 5 hashtags/i);
+
+    await expect(
+      adapter.publish({
+        platform: "instagram",
+        caption: "Uppercase tag #Reels #cars #viral #explore #shorts",
+        media: makeMedia(),
+        credentials: { igUserId: "ig-123", accessToken: "tok" },
+      })
+    ).rejects.toThrow(/lowercase/i);
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("does not call getContainerStatus when rupload returns HTTP 400 with fatal 190/5258005", async () => {
+    let statusChecks = 0;
+    const fetchImpl: typeof fetch = vi.fn(async (input) => {
+      const url = getRequestUrl(input);
+      if (url === "https://graph.facebook.com/v22.0/ig-123/media") {
+        return jsonResponse({
+          id: "container-fatal",
+          uri: "https://rupload.facebook.com/ig-api-upload/v22.0/container-fatal",
+        });
+      }
+      if (url === "https://rupload.facebook.com/ig-api-upload/v22.0/container-fatal") {
+        return jsonResponse(
+          {
+            error: {
+              message: "Security checkpoint required",
+              type: "OAuthException",
+              code: 190,
+              error_subcode: 5258005,
+            },
+          },
+          400
+        );
+      }
+      if (url.includes("fields=status_code")) {
+        statusChecks += 1;
+        return jsonResponse({ status_code: "IN_PROGRESS" });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const adapter = new InstagramAdapter({ fetchImpl, sleepImpl: async () => {} });
+    await expect(
+      adapter.publish({
+        platform: "instagram",
+        caption: "Fatal 400\n\n#reels #cars #viral #explore #shorts",
+        media: makeMedia(),
+        credentials: { igUserId: "ig-123", accessToken: "tok" },
+      })
+    ).rejects.toMatchObject({ code: 190, error_subcode: 5258005 });
+
+    expect(statusChecks).toBe(0);
+  });
+
+  it("throws on container ERROR, EXPIRED, and poll timeout", async () => {
+    const makeStatusAdapter = (statusCode: string, maxPollAttempts = 2) =>
+      new InstagramAdapter({
+        maxPollAttempts,
+        sleepImpl: async () => {},
+        fetchImpl: vi.fn(async (input) => {
+          const url = getRequestUrl(input);
+          if (url === "https://graph.facebook.com/v22.0/ig-123/media") {
+            return jsonResponse({
+              id: "c-status",
+              uri: "https://rupload.facebook.com/ig-api-upload/v22.0/c-status",
+            });
+          }
+          if (url.startsWith("https://rupload.facebook.com/")) {
+            return jsonResponse({ success: true });
+          }
+          if (url.includes("fields=status_code")) {
+            return jsonResponse({ status_code: statusCode, status: `Container ${statusCode}` });
+          }
+          throw new Error(`Unexpected fetch: ${url}`);
+        }),
+      });
+
+    const baseCtx = (): PublishContext => ({
+      platform: "instagram",
+      caption: "Poll test\n\n#reels #cars #viral #explore #shorts",
+      media: makeMedia(),
+      credentials: { igUserId: "ig-123", accessToken: "tok" },
+    });
+
+    await expect(makeStatusAdapter("ERROR").publish(baseCtx())).rejects.toThrow(/ERROR/);
+    await expect(makeStatusAdapter("EXPIRED").publish(baseCtx())).rejects.toThrow(/EXPIRED/);
+    await expect(makeStatusAdapter("IN_PROGRESS", 2).publish(baseCtx())).rejects.toMatchObject({
+      status: 504,
+    });
+  });
+
+  it("returns empty permalink with WARN log when fetchPermalink fails after publish", async () => {
+    const logs: Array<{ step: string; level: string; message: string }> = [];
+    const fetchImpl: typeof fetch = vi.fn(async (input) => {
+      const url = getRequestUrl(input);
+      if (url === "https://graph.facebook.com/v22.0/ig-123/media") {
+        return jsonResponse({
+          id: "c-perm",
+          uri: "https://rupload.facebook.com/ig-api-upload/v22.0/c-perm",
+        });
+      }
+      if (url.startsWith("https://rupload.facebook.com/")) {
+        return jsonResponse({ success: true });
+      }
+      if (url.includes("fields=status_code")) {
+        return jsonResponse({ status_code: "FINISHED" });
+      }
+      if (url === "https://graph.facebook.com/v22.0/ig-123/media_publish") {
+        return jsonResponse({ id: "media-perm-fail" });
+      }
+      if (url.includes("fields=permalink")) {
+        return jsonResponse({ error: { message: "Temporary permalink error", code: 2 } }, 500);
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const adapter = new InstagramAdapter({ fetchImpl, sleepImpl: async () => {} });
+    const outcome = await adapter.publish({
+      platform: "instagram",
+      caption: "Permalink fail\n\n#reels #cars #viral #explore #shorts",
+      media: makeMedia(),
+      credentials: { igUserId: "ig-123", accessToken: "tok" },
+      onLog: (step, level, message) => {
+        logs.push({ step, level, message });
+      },
+    });
+
+    expect(outcome).toEqual({
+      externalId: "media-perm-fail",
+      permalink: "",
+      simulated: false,
+    });
+    expect(logs.some((entry) => entry.level === "WARN" && /permalink/i.test(entry.message))).toBe(
+      true
+    );
+  });
+
+  it("strips query string from publicHttpsUrl probe failure logs", async () => {
+    const logs: Array<{ level: string; message: string }> = [];
+    const fetchImpl: typeof fetch = vi.fn(async (input) => {
+      const url = getRequestUrl(input);
+      if (url.startsWith("https://r2.example.com/")) {
+        throw new Error(`connect failed for ${url}`);
+      }
+      if (url === "https://graph.facebook.com/v22.0/ig-123/media") {
+        return jsonResponse({
+          id: "c-probe-err",
+          uri: "https://rupload.facebook.com/ig-api-upload/v22.0/c-probe-err",
+        });
+      }
+      if (url.startsWith("https://rupload.facebook.com/")) {
+        return jsonResponse({ success: true });
+      }
+      if (url.includes("fields=status_code")) {
+        return jsonResponse({ status_code: "FINISHED" });
+      }
+      if (url === "https://graph.facebook.com/v22.0/ig-123/media_publish") {
+        return jsonResponse({ id: "m-probe-err" });
+      }
+      return jsonResponse({ permalink: "https://www.instagram.com/reel/ProbeErr/" });
+    });
+
+    const adapter = new InstagramAdapter({ fetchImpl, sleepImpl: async () => {} });
+    await adapter.publish({
+      platform: "instagram",
+      caption: "Probe err\n\n#reels #cars #viral #explore #shorts",
+      media: makeMedia({
+        publicHttpsUrl:
+          "https://r2.example.com/clip.mp4?X-Amz-Signature=supersecret&customToken=hiddenvalue",
+      }),
+      credentials: { igUserId: "ig-123", accessToken: "tok" },
+      onLog: (_step, level, message) => {
+        logs.push({ level, message });
+      },
+    });
+
+    const probeWarn = logs.find((entry) => entry.level === "WARN" && /range probe/i.test(entry.message));
+    expect(probeWarn).toBeDefined();
+    expect(probeWarn?.message).not.toContain("supersecret");
+    expect(probeWarn?.message).not.toContain("hiddenvalue");
   });
 });
 
@@ -550,6 +755,57 @@ describe("FacebookPageAdapter", () => {
     expect(outcome.externalId).toBe("vid-stream-1");
     expect(urlsCalled.some((u) => u.includes("/me/permissions") || u.includes("/me/accounts"))).toBe(false);
     expect(capturedUploadInit?.duplex).toBe("half");
+  });
+
+  it("strips access_token from /me/accounts paging.next and logs WARN on cross-origin next URL", async () => {
+    const accountUrls: string[] = [];
+    const logs: Array<{ level: string; message: string }> = [];
+
+    const fetchImpl: typeof fetch = vi.fn(async (input) => {
+      const url = getRequestUrl(input);
+      if (url === "https://graph.facebook.com/v22.0/me/permissions") {
+        return jsonResponse({ data: [{ permission: "pages_manage_posts", status: "granted" }] });
+      }
+      if (url.startsWith("https://graph.facebook.com/v22.0/me/accounts")) {
+        accountUrls.push(url);
+        if (accountUrls.length === 1) {
+          return jsonResponse({
+            data: [{ id: "page-1", access_token: "tok-1" }],
+            paging: {
+              next: "https://graph.facebook.com/v22.0/me/accounts?fields=id,access_token,name&after=cursor2&access_token=leaked-token",
+            },
+          });
+        }
+        return jsonResponse({
+          data: [{ id: "page-2", access_token: "tok-2" }],
+          paging: {
+            next: "https://evil.example.com/steal?access_token=bad",
+          },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const adapter = new FacebookPageAdapter({ fetchImpl });
+    await expect(
+      adapter.publish({
+        platform: "facebook",
+        caption: "Missing page",
+        media: makeMedia(),
+        credentials: { pageId: "page-missing", accessToken: "user-tok" },
+        onLog: (_step, level, message) => {
+          logs.push({ level, message });
+        },
+      })
+    ).rejects.toMatchObject({ status: 404 });
+
+    expect(accountUrls).toHaveLength(2);
+    expect(accountUrls[1]).toContain("after=cursor2");
+    expect(accountUrls[1]).not.toContain("access_token=");
+    expect(accountUrls[1]).not.toContain("leaked-token");
+    expect(logs.some((entry) => entry.level === "WARN" && /paging\.next/i.test(entry.message))).toBe(
+      true
+    );
   });
 });
 
@@ -731,6 +987,124 @@ describe("YouTubeAdapter", () => {
     });
     expect(urlsCalled.some((u) => u.includes("playlistItems"))).toBe(false);
   });
+
+  it("returns externalId with WARN log when playlistItems insert fails and sets duplex half for ReadableStream", async () => {
+    const logs: Array<{ level: string; message: string }> = [];
+    let capturedPutInit: (RequestInit & { duplex?: string }) | undefined;
+
+    const fetchImpl: typeof fetch = vi.fn(async (input, init) => {
+      const url = getRequestUrl(input);
+      if (url.includes("uploadType=resumable")) {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            Location: "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=stream-yt",
+          },
+        });
+      }
+      if (url.includes("upload_id=stream-yt")) {
+        capturedPutInit = init as RequestInit & { duplex?: string };
+        return jsonResponse({ id: "ytStream99" });
+      }
+      if (url.includes("playlistItems")) {
+        return jsonResponse(
+          { error: { code: 404, message: "Playlist not found" } },
+          404
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([5, 6, 7, 8]));
+        controller.close();
+      },
+    });
+    const adapter = new YouTubeAdapter({ fetchImpl });
+    const outcome = await adapter.publish({
+      platform: "youtube",
+      title: "Streamed short #shorts",
+      caption: "Streamed short #shorts",
+      playlistId: "PL-missing",
+      media: makeMedia({ bytesSize: 4, getBody: vi.fn(async () => stream) }),
+      credentials: { accessToken: "yt-tok" },
+      onLog: (_step, level, message) => {
+        logs.push({ level, message });
+      },
+    });
+
+    expect(outcome).toEqual({
+      externalId: "ytStream99",
+      permalink: "https://youtube.com/shorts/ytStream99",
+      simulated: false,
+    });
+    expect(capturedPutInit?.duplex).toBe("half");
+    expect(logs.some((entry) => entry.level === "WARN" && /playlist/i.test(entry.message))).toBe(
+      true
+    );
+  });
+});
+
+describe("safeFetch, safeReadText, and redactSecrets", () => {
+  it("redacts raw, URL-encoded, JSON-escaped secrets and sensitive query params while preserving cause.code", async () => {
+    const rawSecret = "EAAB/raw+secret=1";
+    const jsonEscaped = rawSecret.replaceAll("/", "\\/");
+    const encoded = encodeURIComponent(rawSecret);
+
+    const scrubbed = redactSecrets(
+      `raw=${rawSecret} esc=${jsonEscaped} enc=${encoded} url=https://r2.example.com/v.mp4?X-Amz-Signature=sig123&fb_exchange_token=fb999&appsecret_proof=proof888&X-Amz-Security-Token=sts777&sig=s1&signature=s2&access_token=tok333`,
+      [rawSecret]
+    );
+    expect(scrubbed).not.toContain(rawSecret);
+    expect(scrubbed).not.toContain(jsonEscaped);
+    expect(scrubbed).not.toContain(encoded);
+    expect(scrubbed).not.toContain("sig123");
+    expect(scrubbed).not.toContain("fb999");
+    expect(scrubbed).not.toContain("proof888");
+    expect(scrubbed).not.toContain("sts777");
+    expect(scrubbed).not.toContain("tok333");
+    expect(scrubbed).not.toContain("=s1");
+    expect(scrubbed).not.toContain("=s2");
+
+    const fetchErr = new TypeError(`fetch failed for ${encoded}?X-Amz-Signature=abc123`);
+    (fetchErr as TypeError & { cause: { code: string } }).cause = { code: "ECONNRESET" };
+    const failingFetch: typeof fetch = vi.fn(async () => {
+      throw fetchErr;
+    });
+
+    let caughtFetch: unknown;
+    try {
+      await safeFetch(failingFetch, "https://example.com", {}, [rawSecret]);
+    } catch (err) {
+      caughtFetch = err;
+    }
+    expect(caughtFetch).toBeInstanceOf(PlatformApiError);
+    expect((caughtFetch as PlatformApiError).code).toBe("ECONNRESET");
+    expect((caughtFetch as PlatformApiError).message).not.toContain(encoded);
+    expect((caughtFetch as PlatformApiError).message).not.toContain("abc123");
+    expect(classifyPublishError(caughtFetch).kind).toBe("RETRY_TRANSIENT");
+
+    const bodyErr = new Error(`socket dropped reading ${rawSecret}?access_token=secret_q`);
+    (bodyErr as Error & { cause: { code: string } }).cause = { code: "ETIMEDOUT" };
+    const brokenRes = {
+      text: async () => {
+        throw bodyErr;
+      },
+    } as unknown as Response;
+
+    let caughtRead: unknown;
+    try {
+      await safeReadText(brokenRes, [rawSecret]);
+    } catch (err) {
+      caughtRead = err;
+    }
+    expect(caughtRead).toBeInstanceOf(PlatformApiError);
+    expect((caughtRead as PlatformApiError).code).toBe("ETIMEDOUT");
+    expect((caughtRead as PlatformApiError).message).not.toContain(rawSecret);
+    expect((caughtRead as PlatformApiError).message).not.toContain("secret_q");
+    expect(classifyPublishError(caughtRead).kind).toBe("RETRY_TRANSIENT");
+  });
 });
 
 describe("DryRunAdapter and createAdapter", () => {
@@ -767,6 +1141,15 @@ describe("DryRunAdapter and createAdapter", () => {
         credentials: {},
       })
     ).rejects.toThrow(/at most 5/i);
+
+    await expect(
+      adapter.publish({
+        platform: "instagram",
+        caption: "Default rule rejects two tags #one #two",
+        media: makeMedia(),
+        credentials: {},
+      })
+    ).rejects.toThrow(/exactly 5 hashtags/i);
   });
 
   it("constructs concrete adapters when dryRun is false", () => {

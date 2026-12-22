@@ -5,6 +5,11 @@ export type TargetPlatform = PublishPlatform;
 
 export const DEFAULT_GRAPH_API_BASE_URL = "https://graph.facebook.com";
 export const DEFAULT_GRAPH_API_VERSION = "v22.0";
+export const DEFAULT_INSTAGRAM_HASHTAG_RULE: ValidateHashtagsOptions = {
+  maxHashtags: 5,
+  lowercaseOnly: true,
+  exactCount: true,
+};
 
 export interface PublishMedia {
   filename: string;
@@ -76,19 +81,28 @@ export interface PlatformApiErrorInit {
   secrets?: string[];
 }
 
+const SENSITIVE_QUERY_PARAM_RE =
+  /(^|[?&;\s"'])(access_token|fb_exchange_token|appsecret_proof|x-amz-signature|x-amz-security-token|sig|signature)=([^&#\s"'<>)]+)/gi;
+
 export function redactSecrets(text: string, secrets: string[]): string {
   let sanitized = text;
   for (const secret of secrets) {
     if (!secret) {
       continue;
     }
-    sanitized = sanitized.split(secret).join("[REDACTED]");
-    const encoded = encodeURIComponent(secret);
-    if (encoded !== secret) {
-      sanitized = sanitized.split(encoded).join("[REDACTED]");
+    const candidates = new Set<string>([
+      secret,
+      encodeURIComponent(secret),
+      secret.replaceAll("/", "\\/"),
+      encodeURIComponent(secret).replaceAll("/", "\\/"),
+    ]);
+    for (const candidate of candidates) {
+      if (candidate) {
+        sanitized = sanitized.split(candidate).join("[REDACTED]");
+      }
     }
   }
-  return sanitized;
+  return sanitized.replace(SENSITIVE_QUERY_PARAM_RE, "$1$2=[REDACTED]");
 }
 
 export class PlatformApiError extends Error {
@@ -99,13 +113,17 @@ export class PlatformApiError extends Error {
   readonly type?: string;
 
   constructor(init: PlatformApiErrorInit) {
-    super(redactSecrets(init.message, init.secrets ?? []));
+    const secrets = init.secrets ?? [];
+    super(redactSecrets(init.message, secrets));
     this.name = "PlatformApiError";
     this.status = init.status;
-    this.code = init.code;
-    this.error_subcode = init.error_subcode;
-    this.reason = init.reason;
-    this.type = init.type;
+    this.code = typeof init.code === "string" ? redactSecrets(init.code, secrets) : init.code;
+    this.error_subcode =
+      typeof init.error_subcode === "string"
+        ? redactSecrets(init.error_subcode, secrets)
+        : init.error_subcode;
+    this.reason = init.reason !== undefined ? redactSecrets(init.reason, secrets) : undefined;
+    this.type = init.type !== undefined ? redactSecrets(init.type, secrets) : undefined;
   }
 }
 
@@ -194,6 +212,35 @@ export function buildBinaryRequestInit(
   return { method, headers, body: bodyInit };
 }
 
+function toNormalizedNetworkError(
+  err: unknown,
+  prefix: string,
+  secrets: string[]
+): PlatformApiError {
+  if (err instanceof PlatformApiError) {
+    return new PlatformApiError({
+      status: err.status,
+      code: err.code,
+      error_subcode: err.error_subcode,
+      reason: err.reason,
+      type: err.type,
+      message: err.message,
+      secrets,
+    });
+  }
+  const errRecord = isRecord(err) ? err : undefined;
+  const causeRecord = errRecord && isRecord(errRecord.cause) ? errRecord.cause : undefined;
+  const code = toCodeValue(errRecord?.code) ?? toCodeValue(causeRecord?.code);
+  const message =
+    err instanceof Error ? err.message : typeof err === "string" ? err : prefix;
+  return new PlatformApiError({
+    status: 0,
+    code,
+    message: `${prefix}: ${message}`,
+    secrets,
+  });
+}
+
 export async function safeFetch(
   fetchImpl: typeof fetch,
   input: string,
@@ -203,20 +250,15 @@ export async function safeFetch(
   try {
     return await fetchImpl(input, init);
   } catch (err) {
-    if (err instanceof PlatformApiError) {
-      throw err;
-    }
-    const errRecord = isRecord(err) ? err : undefined;
-    const causeRecord = errRecord && isRecord(errRecord.cause) ? errRecord.cause : undefined;
-    const code = toCodeValue(errRecord?.code) ?? toCodeValue(causeRecord?.code);
-    const message =
-      err instanceof Error ? err.message : typeof err === "string" ? err : "Network request failed";
-    throw new PlatformApiError({
-      status: 0,
-      code,
-      message: `Network request failed: ${message}`,
-      secrets,
-    });
+    throw toNormalizedNetworkError(err, "Network request failed", secrets);
+  }
+}
+
+export async function safeReadText(res: Response, secrets: string[]): Promise<string> {
+  try {
+    return await res.text();
+  } catch (err) {
+    throw toNormalizedNetworkError(err, "Network response read failed", secrets);
   }
 }
 

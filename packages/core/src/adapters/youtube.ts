@@ -7,6 +7,7 @@ import {
   parseJsonObject,
   PlatformApiError,
   safeFetch,
+  safeReadText,
   toCodeValue,
 } from "./types.js";
 import type {
@@ -74,7 +75,7 @@ export class YouTubeAdapter implements PlatformAdapter {
   private readonly fetchImpl: typeof fetch;
 
   constructor(deps: AdapterDeps = {}) {
-    this.fetchImpl = deps.fetchImpl ?? globalThis.fetch;
+    this.fetchImpl = deps.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   async publish(ctx: PublishContext): Promise<PublishOutcome> {
@@ -127,7 +128,7 @@ export class YouTubeAdapter implements PlatformAdapter {
       },
       secrets
     );
-    const initRaw = await initRes.text();
+    const initRaw = await safeReadText(initRes, secrets);
     if (!initRes.ok) {
       throw parseGoogleApiError(initRes.status, initRaw, secrets);
     }
@@ -159,7 +160,7 @@ export class YouTubeAdapter implements PlatformAdapter {
       ),
       secrets
     );
-    const uploadRaw = await uploadRes.text();
+    const uploadRaw = await safeReadText(uploadRes, secrets);
     if (!uploadRes.ok) {
       throw parseGoogleApiError(uploadRes.status, uploadRaw, secrets);
     }
@@ -215,7 +216,7 @@ export class YouTubeAdapter implements PlatformAdapter {
         },
         secrets
       );
-      const rawBody = await res.text();
+      const rawBody = await safeReadText(res, secrets);
       if (!res.ok) {
         const err = parseGoogleApiError(res.status, rawBody, secrets);
         await emitPublishLog(

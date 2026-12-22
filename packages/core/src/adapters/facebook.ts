@@ -9,6 +9,7 @@ import {
   parseMetaApiError,
   PlatformApiError,
   safeFetch,
+  safeReadText,
 } from "./types.js";
 import type {
   AdapterDeps,
@@ -26,7 +27,7 @@ export class FacebookPageAdapter implements PlatformAdapter {
 
   constructor(deps: AdapterDeps = {}) {
     this.deps = deps;
-    this.fetchImpl = deps.fetchImpl ?? globalThis.fetch;
+    this.fetchImpl = deps.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   async publish(ctx: PublishContext): Promise<PublishOutcome> {
@@ -62,7 +63,7 @@ export class FacebookPageAdapter implements PlatformAdapter {
         });
       }
       await this.assertPagesManagePosts(graphBase, userToken, secrets);
-      pageToken = await this.resolvePageAccessToken(graphBase, pageId, userToken, secrets);
+      pageToken = await this.resolvePageAccessToken(graphBase, pageId, userToken, ctx, secrets);
       secrets.push(pageToken);
     }
 
@@ -81,7 +82,7 @@ export class FacebookPageAdapter implements PlatformAdapter {
       },
       secrets
     );
-    const startRaw = await startRes.text();
+    const startRaw = await safeReadText(startRes, secrets);
     if (!startRes.ok) {
       throw parseMetaApiError(startRes.status, startRaw, secrets);
     }
@@ -118,7 +119,7 @@ export class FacebookPageAdapter implements PlatformAdapter {
       ),
       secrets
     );
-    const uploadRaw = await uploadRes.text();
+    const uploadRaw = await safeReadText(uploadRes, secrets);
     if (!uploadRes.ok) {
       throw parseMetaApiError(uploadRes.status, uploadRaw, secrets);
     }
@@ -143,7 +144,7 @@ export class FacebookPageAdapter implements PlatformAdapter {
       },
       secrets
     );
-    const finishRaw = await finishRes.text();
+    const finishRaw = await safeReadText(finishRes, secrets);
     if (!finishRes.ok) {
       throw parseMetaApiError(finishRes.status, finishRaw, secrets);
     }
@@ -178,7 +179,7 @@ export class FacebookPageAdapter implements PlatformAdapter {
       },
       secrets
     );
-    const rawBody = await res.text();
+    const rawBody = await safeReadText(res, secrets);
     if (!res.ok) {
       throw parseMetaApiError(res.status, rawBody, secrets);
     }
@@ -206,6 +207,7 @@ export class FacebookPageAdapter implements PlatformAdapter {
     graphBase: string,
     pageId: string,
     userToken: string,
+    ctx: PublishContext,
     secrets: string[]
   ): Promise<string> {
     const expectedOrigin = new URL(graphBase).origin;
@@ -221,7 +223,7 @@ export class FacebookPageAdapter implements PlatformAdapter {
         },
         secrets
       );
-      const rawBody = await res.text();
+      const rawBody = await safeReadText(res, secrets);
       if (!res.ok) {
         throw parseMetaApiError(res.status, rawBody, secrets);
       }
@@ -246,11 +248,31 @@ export class FacebookPageAdapter implements PlatformAdapter {
       }
       try {
         const parsedNext = new URL(candidateNext);
-        nextUrl =
-          parsedNext.protocol === "https:" && parsedNext.origin === expectedOrigin
-            ? parsedNext.toString()
-            : undefined;
+        if (parsedNext.protocol !== "https:" || parsedNext.origin !== expectedOrigin) {
+          await emitPublishLog(
+            ctx,
+            "token_refresh",
+            "WARN",
+            "Stopping Facebook /me/accounts pagination because paging.next failed HTTPS/same-origin guard",
+            secrets
+          );
+          nextUrl = undefined;
+        } else {
+          for (const key of Array.from(parsedNext.searchParams.keys())) {
+            if (key.toLowerCase() === "access_token") {
+              parsedNext.searchParams.delete(key);
+            }
+          }
+          nextUrl = parsedNext.toString();
+        }
       } catch {
+        await emitPublishLog(
+          ctx,
+          "token_refresh",
+          "WARN",
+          "Stopping Facebook /me/accounts pagination because paging.next is not a valid URL",
+          secrets
+        );
         nextUrl = undefined;
       }
     }
