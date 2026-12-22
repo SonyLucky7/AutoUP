@@ -328,4 +328,68 @@ describe("classifyPublishError", () => {
     );
     expect(classifyPublishError(wrapped).kind).toBe("PAUSE_NEEDS_ACTION");
   });
+
+  it("classifies RFC 6749 string error with error_description and error_message as PAUSE_NEEDS_ACTION", () => {
+    const rfcError = classifyPublishError({
+      status: 400,
+      error: "invalid_grant",
+      error_description: "Token has been expired or revoked.",
+    });
+    expect(rfcError.kind).toBe("PAUSE_NEEDS_ACTION");
+    expect(rfcError.delayMinutes).toBe(0);
+    expect(rfcError.errorCode).toBe("OAUTH_INVALID_GRANT");
+
+    const withErrorMessage = classifyPublishError({
+      status: 400,
+      error: "access_denied",
+      error_message: "Missing required permission pages_manage_posts",
+    });
+    expect(withErrorMessage.kind).toBe("PAUSE_NEEDS_ACTION");
+    expect(withErrorMessage.errorCode).toBe("META_MISSING_PERMISSION");
+  });
+
+  it("detects nested platform code/subcode even when an outer wrapper has its own code", () => {
+    const wrapped190 = classifyPublishError({
+      code: "ERR_BAD_REQUEST",
+      status: 400,
+      response: {
+        data: {
+          error: {
+            code: 190,
+            type: "OAuthException",
+            message: "Malformed access token",
+          },
+        },
+      },
+    });
+    expect(wrapped190.kind).toBe("PAUSE_NEEDS_ACTION");
+    expect(wrapped190.errorCode).toBe("META_AUTH_190");
+
+    const wrappedCheckpoint = classifyPublishError({
+      code: "ERR_BAD_REQUEST",
+      status: 400,
+      response: {
+        data: {
+          error: {
+            code: 190,
+            error_subcode: 5258005,
+            type: "OAuthException",
+            message: "Security checkpoint required",
+          },
+        },
+      },
+    });
+    expect(wrappedCheckpoint.kind).toBe("PAUSE_NEEDS_ACTION");
+    expect(wrappedCheckpoint.errorCode).toBe("META_SECURITY_CHECKPOINT_5258005");
+
+    const multiErrors = classifyPublishError({
+      status: 403,
+      errors: [
+        { reason: "forbidden", message: "First error" },
+        { reason: "quotaExceeded", message: "Daily quota exceeded" },
+      ],
+    });
+    expect(multiErrors.kind).toBe("RETRY_QUOTA_24H");
+    expect(multiErrors.delayMinutes).toBe(1440);
+  });
 });

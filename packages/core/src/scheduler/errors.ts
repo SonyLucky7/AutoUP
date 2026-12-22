@@ -14,9 +14,10 @@ export interface ClassifiedError {
 interface NormalizedError {
   status?: number;
   code?: string | number;
-  subcode?: string | number;
-  reason?: string;
-  type?: string;
+  codes: Set<string>;
+  subcodes: Set<string>;
+  reasons: Set<string>;
+  types: Set<string>;
   message: string;
   rawText: string;
 }
@@ -79,23 +80,30 @@ function mergeNormalized(base: NormalizedError, source: Record<string, unknown>)
   if (base.status === undefined) {
     base.status = toFiniteNumber(source.status) ?? toFiniteNumber(source.statusCode);
   }
-  if (base.code === undefined && (typeof source.code === "string" || typeof source.code === "number")) {
-    base.code = source.code;
-  }
-  if (base.subcode === undefined) {
-    const sub = source.error_subcode ?? source.subcode;
-    if (typeof sub === "string" || typeof sub === "number") {
-      base.subcode = sub;
+  if (typeof source.code === "string" || typeof source.code === "number") {
+    if (base.code === undefined) {
+      base.code = source.code;
     }
+    base.codes.add(String(source.code));
   }
-  if (base.reason === undefined && typeof source.reason === "string") {
-    base.reason = source.reason;
+  const sub = source.error_subcode ?? source.subcode;
+  if (typeof sub === "string" || typeof sub === "number") {
+    base.subcodes.add(String(sub));
   }
-  if (base.type === undefined && typeof source.type === "string") {
-    base.type = source.type;
+  if (typeof source.reason === "string") {
+    base.reasons.add(source.reason.toLowerCase());
   }
-  if (!base.message && typeof source.message === "string") {
-    base.message = source.message;
+  if (typeof source.type === "string") {
+    base.types.add(source.type.toLowerCase());
+  }
+  if (!base.message) {
+    if (typeof source.message === "string") {
+      base.message = source.message;
+    } else if (typeof source.error_description === "string") {
+      base.message = source.error_description;
+    } else if (typeof source.error_message === "string") {
+      base.message = source.error_message;
+    }
   }
 }
 
@@ -154,6 +162,12 @@ function inspectErrorNode(
   if (typeof record.message === "string") {
     parts.push(record.message);
   }
+  if (typeof record.error_description === "string") {
+    parts.push(record.error_description);
+  }
+  if (typeof record.error_message === "string") {
+    parts.push(record.error_message);
+  }
   if (typeof record.reason === "string") {
     parts.push(record.reason);
   }
@@ -168,11 +182,24 @@ function inspectErrorNode(
     parts.push(String(sub));
   }
 
-  if (isRecord(record.error)) {
+  if (typeof record.error === "string") {
+    const parsedError = tryParseJsonObject(record.error);
+    if (parsedError) {
+      inspectErrorNode(parsedError, normalized, parts, visited, depth + 1);
+    } else {
+      parts.push(record.error);
+      normalized.reasons.add(record.error.toLowerCase());
+      if (!normalized.message) {
+        normalized.message = record.error;
+      }
+    }
+  } else if (isRecord(record.error)) {
     inspectErrorNode(record.error, normalized, parts, visited, depth + 1);
   }
-  if (Array.isArray(record.errors) && record.errors.length > 0) {
-    inspectErrorNode(record.errors[0], normalized, parts, visited, depth + 1);
+  if (Array.isArray(record.errors)) {
+    for (const entry of record.errors) {
+      inspectErrorNode(entry, normalized, parts, visited, depth + 1);
+    }
   }
   if (isRecord(record.data)) {
     inspectErrorNode(record.data, normalized, parts, visited, depth + 1);
@@ -187,6 +214,10 @@ function inspectErrorNode(
 
 function normalizeError(err: unknown): NormalizedError {
   const normalized: NormalizedError = {
+    codes: new Set<string>(),
+    subcodes: new Set<string>(),
+    reasons: new Set<string>(),
+    types: new Set<string>(),
     message: "",
     rawText: "",
   };
@@ -222,15 +253,27 @@ function extractHttp5xxStatus(normalized: NormalizedError, effectiveStatus?: num
 }
 
 function extractNetworkCode(normalized: NormalizedError): string | undefined {
-  const codeUpper = typeof normalized.code === "string" ? normalized.code.toUpperCase() : "";
-  if (NETWORK_ERROR_CODES.has(codeUpper) || codeUpper.startsWith("UND_ERR_")) {
-    return codeUpper;
+  for (const code of normalized.codes) {
+    const codeUpper = code.toUpperCase();
+    if (NETWORK_ERROR_CODES.has(codeUpper) || codeUpper.startsWith("UND_ERR_")) {
+      return codeUpper;
+    }
   }
 
   const match = /\b(ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|UND_ERR_[A-Z_]+)\b/i.exec(
     normalized.rawText
   );
   return match ? match[1].toUpperCase() : undefined;
+}
+
+function findFallbackHttpStatus(codes: Set<string>): number | undefined {
+  for (const code of codes) {
+    const num = toFiniteNumber(code);
+    if (num !== undefined && (HTTP_STATUS_CODE_FALLBACK.has(num) || (num >= 500 && num <= 599))) {
+      return num;
+    }
+  }
+  return undefined;
 }
 
 export function retryBackoffMinutes(attempt = 0): number {
@@ -245,21 +288,14 @@ export function classifyPublishError(err: unknown, attempt = 0): ClassifiedError
   const normalized = normalizeError(err);
   const text = normalized.rawText;
   const codeStr = normalized.code !== undefined ? String(normalized.code) : "";
-  const subcodeStr = normalized.subcode !== undefined ? String(normalized.subcode) : "";
-  const reasonLower = (normalized.reason ?? "").toLowerCase();
-  const typeLower = (normalized.type ?? "").toLowerCase();
-
-  const numericCode = toFiniteNumber(normalized.code);
-  const effectiveStatus =
-    normalized.status !== undefined
-      ? normalized.status
-      : numericCode !== undefined &&
-          (HTTP_STATUS_CODE_FALLBACK.has(numericCode) || (numericCode >= 500 && numericCode <= 599))
-        ? numericCode
-        : undefined;
+  const effectiveStatus = normalized.status ?? findFallbackHttpStatus(normalized.codes);
 
   // 1. Meta security checkpoint (must precede generic auth/HTTP 400 checks).
-  if (subcodeStr === "5258005" || /\b5258005\b/.test(text)) {
+  if (
+    normalized.subcodes.has("5258005") ||
+    normalized.codes.has("5258005") ||
+    /\b5258005\b/.test(text)
+  ) {
     return {
       kind: "PAUSE_NEEDS_ACTION",
       delayMinutes: 0,
@@ -270,7 +306,7 @@ export function classifyPublishError(err: unknown, attempt = 0): ClassifiedError
   }
 
   // 2. YouTube upload / daily quota exhaustion (must precede HTTP 400/403 checks).
-  if (reasonLower === "uploadlimitexceeded" || /\buploadlimitexceeded\b/i.test(text)) {
+  if (normalized.reasons.has("uploadlimitexceeded") || /\buploadlimitexceeded\b/i.test(text)) {
     return {
       kind: "RETRY_QUOTA_24H",
       delayMinutes: 1440,
@@ -279,7 +315,7 @@ export function classifyPublishError(err: unknown, attempt = 0): ClassifiedError
         "YouTube upload limit exceeded. Job paused for 24 hours and will retry automatically after the quota window resets.",
     };
   }
-  if (reasonLower === "quotaexceeded" || /\bquotaexceeded\b/i.test(text)) {
+  if (normalized.reasons.has("quotaexceeded") || /\bquotaexceeded\b/i.test(text)) {
     return {
       kind: "RETRY_QUOTA_24H",
       delayMinutes: 1440,
@@ -290,19 +326,25 @@ export function classifyPublishError(err: unknown, attempt = 0): ClassifiedError
   }
 
   // 3. Auth, OAuth expiry/revocation, missing permissions, and HTTP 401/403.
-  const hasInvalidGrant = reasonLower === "invalid_grant" || /\binvalid_grant\b/i.test(text);
+  const hasCode190 = normalized.codes.has("190");
+  const hasCode102 = normalized.codes.has("102");
+  const hasInvalidGrant = normalized.reasons.has("invalid_grant") || /\binvalid_grant\b/i.test(text);
   const hasPagesPermissionIssue = /\bpages_manage_posts\b/i.test(text);
   const hasAuthText =
     /\b(session has expired|access token.*(?:expired|invalid|revoked)|oauth\s*token.*(?:expired|invalid|revoked)|token has been expired|invalid oauth|error validating access token|missing.*permission|insufficient permission|permissions? error|unauthorized|unauthenticated)\b/i.test(
       text
     );
   const isAuthOAuthException =
-    typeLower === "oauthexception" &&
-    (codeStr === "190" || codeStr === "102" || codeStr === "10" || codeStr === "200" || hasAuthText);
+    normalized.types.has("oauthexception") &&
+    (hasCode190 ||
+      hasCode102 ||
+      normalized.codes.has("10") ||
+      normalized.codes.has("200") ||
+      hasAuthText);
 
   if (
-    codeStr === "190" ||
-    codeStr === "102" ||
+    hasCode190 ||
+    hasCode102 ||
     hasInvalidGrant ||
     hasPagesPermissionIssue ||
     isAuthOAuthException ||
@@ -310,20 +352,19 @@ export function classifyPublishError(err: unknown, attempt = 0): ClassifiedError
     effectiveStatus === 401 ||
     effectiveStatus === 403
   ) {
-    const errorCode =
-      codeStr === "190"
-        ? "META_AUTH_190"
-        : codeStr === "102"
-          ? "META_AUTH_102"
-          : hasInvalidGrant
-            ? "OAUTH_INVALID_GRANT"
-            : hasPagesPermissionIssue
-              ? "META_MISSING_PERMISSION"
-              : effectiveStatus === 401
-                ? "HTTP_401"
-                : effectiveStatus === 403
-                  ? "HTTP_403"
-                  : "AUTH_NEEDS_ACTION";
+    const errorCode = hasCode190
+      ? "META_AUTH_190"
+      : hasCode102
+        ? "META_AUTH_102"
+        : hasInvalidGrant
+          ? "OAUTH_INVALID_GRANT"
+          : hasPagesPermissionIssue
+            ? "META_MISSING_PERMISSION"
+            : effectiveStatus === 401
+              ? "HTTP_401"
+              : effectiveStatus === 403
+                ? "HTTP_403"
+                : "AUTH_NEEDS_ACTION";
 
     return {
       kind: "PAUSE_NEEDS_ACTION",
@@ -337,7 +378,11 @@ export function classifyPublishError(err: unknown, attempt = 0): ClassifiedError
   // 4. Transient Meta processing errors, tunnel readiness timeouts, HTTP 429/5xx, and network failures.
   const backoff = retryBackoffMinutes(attempt);
 
-  if (codeStr === "2207077" || subcodeStr === "2207077" || /\b2207077\b/.test(text)) {
+  if (
+    normalized.codes.has("2207077") ||
+    normalized.subcodes.has("2207077") ||
+    /\b2207077\b/.test(text)
+  ) {
     return {
       kind: "RETRY_TRANSIENT",
       delayMinutes: backoff,
