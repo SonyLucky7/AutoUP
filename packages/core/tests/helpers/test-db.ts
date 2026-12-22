@@ -1,0 +1,26 @@
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+import type { AutoUpDb } from "../../src/db/client.js";
+import * as schema from "../../src/db/schema.js";
+import { SCHEMA_DDL_STATEMENTS } from "../../src/db/schema.js";
+
+export interface TestDbContext {
+  db: AutoUpDb;
+  client: PGlite;
+  close: () => Promise<void>;
+}
+
+export async function createTestDb(): Promise<TestDbContext> {
+  const client = new PGlite();
+  for (const statement of SCHEMA_DDL_STATEMENTS) {
+    await client.exec(statement);
+  }
+  const db = drizzle(client, { schema });
+  return {
+    db,
+    client,
+    close: async () => {
+      await client.close();
+    },
+  };
+}
